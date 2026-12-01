@@ -18,7 +18,7 @@ const https = require('https');
 const crypto = require('crypto');
 const { URL } = require('url');
 const { createCompatibility } = require('./iptv-compatible.cjs');
-const compatibility = createCompatibility();
+const compatibility = createCompatibility({ headers: (channel) => upstreamHeaders(channel) });
 process.once('exit', () => compatibility.close());
 
 const TS_CHANNELS = new Map(); // id -> { clients:Set<res>, upstreamReq, idleTimer, contentType }
@@ -694,6 +694,7 @@ function fetchUpstream(targetUrl, headers = UA, redirects = 0, timeoutMs = UPSTR
           return;
         }
       }
+      up.wivaFinalUrl = targetUrl;
       resolve(up);
     });
     req.on('error', reject);
@@ -836,6 +837,7 @@ async function fetchCachedHlsResource(channel, targetUrl, headers, ttlMs, staleM
     return {
       statusCode: up.statusCode || 200,
       headers: up.headers || {},
+      finalUrl: up.wivaFinalUrl || targetUrl,
       body,
     };
   })();
@@ -920,7 +922,7 @@ function touchHls(id) {
 }
 
 function rewritePlaylist(body, playlistUrl, baseProxyUrl, channelId, bridge = false) {
-  const suffix = bridge ? `&bridge=${compatibility.bridgeToken}` : "";
+  const suffix = bridge ? `&bridge=${compatibility.bridgeToken}&source=${encodeURIComponent(bridge)}` : "";
   const base = new URL(playlistUrl);
   return body.split(/\r?\n/).map((line) => {
     if (!line || line.startsWith('#')) {
@@ -981,7 +983,7 @@ async function prefetchFirstHlsResource(channel, body, playlistUrl, policy = {},
   if (up.statusCode >= 400 || !up.body?.length) return;
   if (!up.fromCache) addBytes(channel.id, up.body.length, 0);
   if (isPlaylistResponse(targetUrl, up.headers?.['content-type'] || '', up.body)) {
-    await prefetchFirstHlsResource(channel, up.body, targetUrl, policy, depth + 1);
+    await prefetchFirstHlsResource(channel, up.body, up.finalUrl || targetUrl, policy, depth + 1);
   }
 }
 
@@ -1018,7 +1020,8 @@ async function serveHlsPlaylist(channel, playlistUrl, baseProxyUrl, req, res, po
       sendIptvError(res, 503, issue);
       return;
     }
-    const rewritten = rewritePlaylist(body, playlistUrl, baseProxyUrl, channel.id, req.wivaInternalBridge);
+    const effectiveUrl = up.finalUrl || playlistUrl;
+    const rewritten = rewritePlaylist(body, effectiveUrl, baseProxyUrl, channel.id, req.wivaInternalBridge);
     addBytes(channel.id, up.fromCache ? 0 : Buffer.byteLength(body), Buffer.byteLength(rewritten));
     const blockedNow = limitExceeded(channel, policy);
     if (blockedNow) {
@@ -1036,7 +1039,9 @@ async function serveHlsPlaylist(channel, playlistUrl, baseProxyUrl, req, res, po
     // The playlist request proves there is an active viewer. Warm the first
     // playable resource so the browser can join the in-flight fetch instead of
     // showing a black frame during another full upstream round trip.
-    prefetchFirstHlsResource(channel, up.body, playlistUrl, policy).catch(() => {});
+    // The single ingest worker chooses its own live segments. Warming the
+    // oldest provider segment here would download unused content alongside it.
+    if (!req.wivaInternalBridge) prefetchFirstHlsResource(channel, up.body, effectiveUrl, policy).catch(() => {});
   } catch (e) {
     const message = e.message === 'timeout'
       ? `Timed out while loading the IPTV playlist. URL: ${playlistUrl}`
@@ -1087,7 +1092,7 @@ async function serveHlsSegment(channel, segUrl, baseProxyUrl, req, res, policy =
         sendIptvError(res, 503, issue);
         return;
       }
-      const rewritten = rewritePlaylist(bodyText, segUrl, baseProxyUrl, channel.id, req.wivaInternalBridge);
+      const rewritten = rewritePlaylist(bodyText, up.finalUrl || segUrl, baseProxyUrl, channel.id, req.wivaInternalBridge);
       addBytes(channel.id, up.fromCache ? 0 : body.length, Buffer.byteLength(rewritten));
       const blockedNow = limitExceeded(channel, policy);
       if (blockedNow) {
@@ -1146,7 +1151,12 @@ function isInternalRequest(req, query) {
 
 async function handleRequest(channel, subPath, query, req, res, baseProxyUrl, policy = {}) {
   if (isInternalRequest(req, query)) {
-    req.wivaInternalBridge = true;
+    // A shared decoder must never follow a different URL after its primary
+    // channel is edited. Fence every nested playlist/segment to its source.
+    if (query.source !== compatibility.fingerprint(channel)) {
+      return sendIptvError(res, 409, 'The IPTV source changed. Reconnect the channel.');
+    }
+    req.wivaInternalBridge = query.source;
     res.wivaInternalBridge = true;
     // Existing proxy meters provider traffic. Remove only the trusted loopback
     // decoder's bytes from LAN totals, retaining a separate internal counter.
@@ -1199,6 +1209,10 @@ function status() {
   for (const [id] of METRICS) {
     if (!out[id]) out[id] = snapshotMetrics(id);
     out[id].hlsTokenEntries = hlsTokenStatsFor(id).entries;
+  }
+  for (const local of compatibility.status()) {
+    out[local.channelId] = out[local.channelId] || snapshotMetrics(local.channelId);
+    out[local.channelId].localRelay = local;
   }
   return out;
 }

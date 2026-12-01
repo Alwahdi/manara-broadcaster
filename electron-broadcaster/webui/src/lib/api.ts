@@ -484,7 +484,7 @@ export const api = {
   // IPTV
   iptv: () => http.get<{ channels: Channel[] }>("/api/admin/iptv"),
   iptvImportPreview: (body: unknown) =>
-    http.post<{ channels: Channel[]; count: number; message?: string }>(
+    http.post<{ channels: Channel[]; count: number; sourceType?: "stream" | "catalog"; message?: string }>(
       "/api/admin/iptv/import/preview",
       body,
     ),

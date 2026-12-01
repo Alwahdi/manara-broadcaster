@@ -4,15 +4,26 @@ The Windows app uses `electron-updater` with GitHub Releases.
 
 To publish an update:
 
-1. Bump `electron-broadcaster/package.json` version.
-2. Commit the change.
-3. Tag the same version, for example `v2.6.0`.
-4. Push the branch and tag.
+1. Bump the root and `electron-broadcaster/package.json` versions together.
+2. Run `npm --prefix electron-broadcaster run ci` and the targeted stream tests.
+3. Push the tested commit to `main`.
+4. After successful CI, Auto Tag Stable Release creates the version tag and dispatches the Windows release workflow.
 
 GitHub Actions builds the Windows installer/zip and publishes the release files.
 Packaged apps check for updates on startup and every 6 hours. The WIVA Agent
 window also includes a manual update check and install button when an update is
 ready.
+
+## v2.6.69
+
+- Distribute each identical IPTV source through one on-demand local ingest shared by local and cloud channel aliases, with adaptive 360p, 480p and 720p H.264/AAC output.
+- Normalize discontinuous source timestamps and retain a local segment window; wait for an 18-second safety buffer before playback. This favors continuity over minimum live latency.
+- Prefer HLS.js/MSE where supported, update HLS.js to 1.7.3, and avoid repeatedly aborting a slow segment during buffer recovery.
+- Correct HLS channel imports and redirected relative URLs; validate manual URLs and whole import batches before saving.
+- Batch high-frequency viewer telemetry writes while preserving immediate durable account, settings, favorites and blocklist changes.
+- Fence shared decoders to their source generation when a channel URL or effective headers change, and stop idle workers with bounded disk/memory caches.
+- Add real encoder/decode, timestamp-hole, import API, shared-ingest, safety-buffer and source-generation regressions. See `docs/IPTV-VALIDATION.md` for measured capacity and network limits.
+- Update the local web UI and cloud app to the patched Next.js 16.4.5 release so production audit/build checks pass.
 
 ## v2.6.68
 

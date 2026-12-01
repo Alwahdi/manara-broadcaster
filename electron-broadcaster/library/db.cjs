@@ -806,6 +806,7 @@ function getSubtitle(id) {
 
 // ---- LAN admin state (sessions, blocklist, access logs) ----
 let _adminStatePath = null;
+let _adminTelemetryTimer = null;
 let _adminState = {
   sessions: {},
   viewers: {},
@@ -857,6 +858,7 @@ function normalizeAdminState(raw = {}) {
 }
 
 function loadAdminState(baseDir) {
+  if (_adminTelemetryTimer) saveAdminState();
   _adminStatePath = path.join(baseDir, 'manara-admin-state.json');
   try {
     if (fs.existsSync(_adminStatePath)) {
@@ -868,6 +870,8 @@ function loadAdminState(baseDir) {
 }
 
 function saveAdminState() {
+  if (_adminTelemetryTimer) clearTimeout(_adminTelemetryTimer);
+  _adminTelemetryTimer = null;
   if (!_adminStatePath) return;
   try {
     writeJsonAtomic(_adminStatePath, _adminState);
@@ -875,6 +879,20 @@ function saveAdminState() {
     console.error('[WIVA] admin state write failed:', e.message);
   }
 }
+
+// Stream requests can finish hundreds of times per second. Keep counters live
+// in memory, but fsync their durable snapshot once per second instead of three
+// synchronous disk writes per segment. Account/settings/block changes still
+// call saveAdminState immediately, including any pending telemetry snapshot.
+function scheduleAdminTelemetrySave() {
+  if (_adminTelemetryTimer || !_adminStatePath) return;
+  _adminTelemetryTimer = setTimeout(() => {
+    _adminTelemetryTimer = null;
+    saveAdminState();
+  }, 1000);
+  _adminTelemetryTimer.unref?.();
+}
+process.once('exit', () => { if (_adminTelemetryTimer) saveAdminState(); });
 
 function cleanSessionKey(value) {
   return String(value || '').trim().slice(0, 160) || 'unknown';
@@ -978,7 +996,8 @@ function addAccessLog(entry = {}) {
   };
   _adminState.logs.push(row);
   _adminState.logs = _adminState.logs.slice(-600);
-  saveAdminState();
+  if (['iptv', 'media', 'subtitle', 'stream', 'request'].includes(row.action)) scheduleAdminTelemetrySave();
+  else saveAdminState();
   return row;
 }
 
@@ -993,7 +1012,9 @@ function viewerState(viewerId) {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
-    saveAdminState();
+    // Creating an empty anonymous profile is telemetry, not an account change.
+    // Favorites/history mutations and account credentials still save immediately.
+    scheduleAdminTelemetrySave();
   }
   return _adminState.viewers[id];
 }
@@ -1302,7 +1323,7 @@ function touchSession({ ip, userAgent, path: requestPath, targetType, targetId, 
     session.targets[targetKey] = (Number(session.targets[targetKey]) || 0) + 1;
   }
   _adminState.sessions[key] = session;
-  saveAdminState();
+  scheduleAdminTelemetrySave();
   return session;
 }
 
@@ -1312,7 +1333,7 @@ function addSessionBytes(ip, bytes) {
   if (!session) return;
   session.bytes = Number(session.bytes || 0) + Math.max(0, Number(bytes) || 0);
   session.lastSeenAt = Date.now();
-  saveAdminState();
+  scheduleAdminTelemetrySave();
 }
 
 function listSessions() {

@@ -54,7 +54,7 @@ export function AdminIptvImport() {
         </div>
         {mode === "url" ? (
           <div className="field">
-            <label>رابط قائمة M3U</label>
+            <label>رابط قائمة M3U أو بث M3U8</label>
             <input className="input mono" dir="ltr" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://…/playlist.m3u" />
           </div>
         ) : (
@@ -70,6 +70,9 @@ export function AdminIptvImport() {
       </div>
       <MutationError mutation={commit} action="إضافة القنوات المحددة" />
 
+      {preview.data?.sourceType === "stream" ? (
+        <p className="state-text" role="status">هذا رابط بث لقناة واحدة؛ سيُحفظ الرابط الأصلي دون استيراد مقاطع الفيديو المؤقتة.</p>
+      ) : null}
       {preview.isSuccess ? (
         channels.length === 0 ? (
           <div className="state" style={{ marginTop: 20 }}>

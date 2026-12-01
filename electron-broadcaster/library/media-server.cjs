@@ -8,6 +8,7 @@ const { Readable, Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 const db = require('./db.cjs');
 const iptv = require('./iptv.cjs');
+const { parseM3U, httpUrl: validateIptvUrl, isHlsManifest } = require('./iptv-import.cjs');
 const cloudIptv = require('./cloud-iptv.cjs');
 const scanner = require('./scanner.cjs');
 const webui = require('./webui.cjs');
@@ -630,36 +631,6 @@ function normalizeExcludePaths(value, rootPath = '') {
       return true;
     })
     .slice(0, 200);
-}
-
-// Minimal, dependency-free M3U/M3U8 playlist parser for IPTV import preview.
-function parseM3U(content) {
-  const text = String(content || '');
-  const lines = text.split(/\r?\n/);
-  const channels = [];
-  let pending = null;
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    if (line.startsWith('#EXTINF')) {
-      const name = (line.split(',').slice(1).join(',') || '').trim();
-      const attrs = {};
-      const attrRe = /([\w-]+)="([^"]*)"/g;
-      let m;
-      while ((m = attrRe.exec(line))) attrs[m[1]] = m[2];
-      pending = {
-        name: name || attrs['tvg-name'] || 'قناة',
-        group: attrs['group-title'] || '',
-        logo: attrs['tvg-logo'] || '',
-      };
-    } else if (!line.startsWith('#')) {
-      const url = line;
-      const base = pending || { name: 'قناة', group: '', logo: '' };
-      channels.push({ id: channels.length + 1, name: base.name, group: base.group, logo: base.logo, url });
-      pending = null;
-    }
-  }
-  return channels;
 }
 
 // Aggregated service/system diagnostics for the admin diagnostics page.
@@ -1974,20 +1945,24 @@ function createHandler(options = {}) {
       try {
         const body = await parseJsonBody(req);
         let content = body.content || '';
+        let baseUrl = body.url ? validateIptvUrl(body.url) : '';
         if (!content && body.url) {
-          const resp = await fetch(String(body.url), { redirect: 'follow' });
+          const resp = await fetch(baseUrl, { redirect: 'follow', signal: AbortSignal.timeout(120000) });
           if (!resp.ok) return sendJson(res, 400, { error: 'fetch_failed', message: `تعذر جلب القائمة (${resp.status}).` });
           content = await resp.text();
+          baseUrl = resp.url || baseUrl;
         }
-        const channels = parseM3U(content);
-        return sendJson(res, 200, { channels, count: channels.length });
-      } catch (e) { return sendJson(res, 500, { error: e.message }); }
+        const channels = parseM3U(content, { sourceUrl: body.url, baseUrl, name: body.name });
+        return sendJson(res, 200, { channels, count: channels.length, sourceType: isHlsManifest(content) ? 'stream' : 'catalog' });
+      } catch (e) { return sendJson(res, e.statusCode || 500, { error: e.code || 'import_failed', message: e.message }); }
     }
     if (u.pathname === '/api/admin/iptv/import/commit' && req.method === 'POST') {
       if (!requireAdmin(req, res, options, adminBase)) return;
       try {
         const body = await parseJsonBody(req);
-        const channels = Array.isArray(body.channels) ? body.channels : [];
+        const channels = (Array.isArray(body.channels) ? body.channels : [])
+          .filter((ch) => ch && ch.url)
+          .map((ch) => ({ ...ch, url: validateIptvUrl(ch.url) }));
         let added = 0;
         for (const ch of channels) {
           if (!ch || !ch.url) continue;
@@ -1997,7 +1972,7 @@ function createHandler(options = {}) {
         if (options.onChannelsChanged) options.onChannelsChanged();
         webui.broadcast('iptv', { added });
         return sendJson(res, 200, { ok: true, added });
-      } catch (e) { return sendJson(res, 500, { ok: false, error: e.message }); }
+      } catch (e) { return sendJson(res, e.statusCode || 500, { ok: false, error: e.code || e.message, message: e.message }); }
     }
     // --- Modern web UI admin API: viewers / messages / reports / diagnostics ---
     if (u.pathname === '/api/admin/viewers' && req.method === 'GET') {
@@ -2236,10 +2211,10 @@ function createHandler(options = {}) {
       try {
         const body = await parseJsonBody(req);
         if (!body.name || !body.url) return sendJson(res, 400, { error: 'name and url are required' });
-        const id = db.addIptv({ ...body, enabled: true });
+        const id = db.addIptv({ ...body, url: validateIptvUrl(body.url), enabled: true });
         if (options.onChannelsChanged) options.onChannelsChanged();
         return sendJson(res, 200, db.getIptv(id));
-      } catch (e) { return sendJson(res, 500, { error: e.message }); }
+      } catch (e) { return sendJson(res, e.statusCode || 500, { error: e.code || 'import_failed', message: e.message }); }
     }
     if (u.pathname === '/api/admin/iptv-policy' && req.method === 'PUT') {
       if (!requireAdmin(req, res, options, adminBase)) return;
@@ -2265,7 +2240,7 @@ function createHandler(options = {}) {
           ...ch,
           ...body,
           name: String(body.name ?? ch.name ?? '').trim() || ch.name,
-          url: String(body.url ?? ch.url ?? '').trim() || ch.url,
+          url: validateIptvUrl(String(body.url ?? ch.url ?? '').trim() || ch.url),
           category: String(body.category ?? ch.category ?? '').trim(),
           logo: String(body.logo ?? ch.logo ?? '').trim(),
           enabled: body.enabled == null ? ch.enabled : body.enabled,
@@ -2273,7 +2248,7 @@ function createHandler(options = {}) {
         if (options.onChannelsChanged) options.onChannelsChanged();
         webui.broadcast('iptv', { updated: adminMatch[1] });
         return sendJson(res, 200, updated);
-      } catch (e) { return sendJson(res, 500, { error: e.message }); }
+      } catch (e) { return sendJson(res, e.statusCode || 500, { error: e.code || e.message, message: e.message }); }
     }
     if (adminMatch && req.method === 'DELETE') {
       if (!requireAdmin(req, res, options, adminBase)) return;

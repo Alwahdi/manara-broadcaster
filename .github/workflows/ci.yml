@@ -41,6 +41,9 @@ jobs:
       - name: Smoke test
         run: npm test && npm run test:iptv:player
 
+      - name: Adaptive IPTV real-media regression checks
+        run: npm run test:iptv:adaptive
+
       - name: Browser workflow regression checks
         run: |
           chromedriver --port=9515 > "$RUNNER_TEMP/wiva-chromedriver.log" 2>&1 &

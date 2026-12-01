@@ -901,6 +901,34 @@ async function main() {
     assert.equal(res.status, 200);
     const iptvCreated = await res.json();
 
+    // The HTTP importer must keep a channel manifest intact, require admin
+    // authentication and reject an entire invalid batch before persistence.
+    const previewBody = { url: `${cloudUpstreamBase}/cloud/index.m3u8` };
+    res = await request(base, '/api/admin/iptv/import/preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(previewBody),
+    });
+    assert.equal(res.status, 401);
+    res = await request(base, '/api/admin/iptv/import/preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...auth }, body: JSON.stringify(previewBody),
+    });
+    assert.equal(res.status, 200);
+    const streamPreview = await res.json();
+    assert.equal(streamPreview.sourceType, 'stream');
+    assert.equal(streamPreview.channels.length, 1);
+    assert.equal(streamPreview.channels[0].url, previewBody.url);
+    const channelCount = db.listIptv().length;
+    res = await request(base, '/api/admin/iptv/import/commit', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...auth },
+      body: JSON.stringify({ channels: [streamPreview.channels[0], { name: 'invalid', url: '/temporary.ts' }] }),
+    });
+    assert.equal(res.status, 400);
+    assert.equal(db.listIptv().length, channelCount, 'invalid batches cannot partially import');
+    res = await request(base, '/api/admin/iptv', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...auth },
+      body: JSON.stringify({ name: 'invalid', url: 'file:///private/stream.ts' }),
+    });
+    assert.equal(res.status, 400, 'manual sources require an absolute HTTP(S) URL');
+
     res = await request(base, `/api/admin/iptv/${iptvCreated.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', ...auth },
@@ -949,10 +977,11 @@ async function main() {
     viewerState = await res.json();
     assert.ok(viewerState.iptv.some((c) => c.name === 'Cloud Smoke IPTV HD'), 'viewer state exposes enabled cloud IPTV');
 
+    const cloudPlaylistHitsBeforePlayback = cloudPlaylistHits;
     res = await request(base, '/iptv/cloud-smoke/index.m3u8');
     assert.equal(res.status, 200, 'cloud IPTV proxy accepts the player /index.m3u8 route');
     const cloudPlaylist = await res.text();
-    assert.equal(cloudPlaylistHits, 1, 'cloud IPTV playlist is fetched from upstream once');
+    assert.equal(cloudPlaylistHits - cloudPlaylistHitsBeforePlayback, 1, 'cloud IPTV playback fetches its playlist from upstream once');
     assert.match(cloudPlaylist, /\/iptv\/cloud-smoke\/seg\?t=/, 'cloud IPTV playlist uses local segment proxy URLs');
     assert.doesNotMatch(cloudPlaylist, /\/cloud\/seg-1\.ts/, 'cloud IPTV playlist must not expose the upstream segment path');
     assert.doesNotMatch(cloudPlaylist, new RegExp(String(cloudUpstream.address().port)), 'cloud IPTV playlist must not expose the provider host or port');

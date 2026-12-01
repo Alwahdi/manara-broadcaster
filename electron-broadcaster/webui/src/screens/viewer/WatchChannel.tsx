@@ -109,11 +109,13 @@ type HlsInstance = {
   on: (event: string, callback: (event: string, data: HlsErrorData) => void) => void;
   destroy: () => void;
   startLoad?: (startPosition?: number) => void;
+  loadingEnabled?: boolean;
   recoverMediaError?: () => void;
 };
 
 type HlsConstructor = {
   new (config?: Record<string, unknown>): HlsInstance;
+  version?: string;
   isSupported: () => boolean;
   Events: { ERROR: string; MANIFEST_PARSED?: string };
   ErrorTypes?: { MEDIA_ERROR?: string; NETWORK_ERROR?: string };
@@ -126,7 +128,7 @@ function getHls() {
 }
 
 function loadHlsScript() {
-  if (getHls()) return Promise.resolve();
+  if (getHls()?.version === "1.7.3") return Promise.resolve();
   if (hlsScriptPromise) return hlsScriptPromise;
   const attempt = new Promise<void>((resolve, reject) => {
     const existing = document.querySelector<HTMLScriptElement>('script[data-wiva-hls="true"]');
@@ -134,7 +136,7 @@ function loadHlsScript() {
       existing.remove();
     }
     const script = document.createElement("script");
-    script.src = "/hls.min.js";
+    script.src = "/hls.min.js?v=1.7.3";
     script.async = true;
     script.dataset.wivaHls = "true";
     script.onload = () => resolve();
@@ -251,7 +253,7 @@ function HlsPlayer({ src, settings }: { src: string; settings?: ReactNode }) {
               break;
             }
           }
-          try { hlsRef.current?.startLoad?.(-1); } catch {}
+          try { if (hlsRef.current?.loadingEnabled === false) hlsRef.current.startLoad?.(-1); } catch {}
           media.play().catch(() => {});
         }, 1200);
       }
@@ -348,22 +350,21 @@ function HlsPlayer({ src, settings }: { src: string; settings?: ReactNode }) {
         if (closed || hasPlayed) return;
         setStatus("استغرق تشغيل البث وقتًا أطول من المعتاد، نحاول مجددًا...");
         if (!requestCompatibleVideo()) scheduleRestart();
-      }, 45_000);
-      if (media.canPlayType("application/vnd.apple.mpegurl")) {
-        media.src = playbackSrc;
-        try {
-          await media.play();
-        } catch (playError) {
-          handlePlayError(playError);
-        }
-        return;
-      }
-      await loadHlsScript();
+      }, 90_000);
+      // Prefer the tested MSE/transmuxing path when a browser advertises both
+      // native HLS and MediaSource. Native HLS is the fallback for Safari/devices
+      // without a supported MSE implementation.
+      try { await loadHlsScript(); } catch {}
       if (closed) return;
       const Hls = getHls();
       if (!Hls?.isSupported()) {
-        setStatus("");
-        setError("هذا المتصفح لا يدعم تشغيل هذا النوع من البث.");
+        if (media.canPlayType("application/vnd.apple.mpegurl")) {
+          media.src = playbackSrc;
+          try { await media.play(); } catch (playError) { handlePlayError(playError); }
+        } else {
+          setStatus("");
+          setError("هذا المتصفح لا يدعم تشغيل هذا النوع من البث.");
+        }
         return;
       }
       const hls = new Hls({
@@ -387,9 +388,9 @@ function HlsPlayer({ src, settings }: { src: string; settings?: ReactNode }) {
         highBufferWatchdogPeriod: 2,
         nudgeOffset: 0.1,
         nudgeMaxRetry: 5,
-        liveSyncDurationCount: 4,
-        liveMaxLatencyDurationCount: 12,
-        manifestLoadingTimeOut: 45000,
+        liveSyncDurationCount: 10,
+        liveMaxLatencyDurationCount: 24,
+        manifestLoadingTimeOut: 85000,
         manifestLoadingMaxRetry: 3,
         manifestLoadingRetryDelay: 600,
         manifestLoadingMaxRetryTimeout: 4000,
