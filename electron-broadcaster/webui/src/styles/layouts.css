@@ -570,6 +570,7 @@ button.explorer-item:disabled { cursor: wait; opacity: 0.6; }
 .library-manager-bar strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .library-manager-bar small { color: var(--text-muted); }
 .library-manager-actions { display: flex; gap: 8px; }
+.library-upload-errors { margin: 4px 0 0; padding-inline-start: 18px; color: var(--text); font-size: 0.85rem; overflow-wrap: anywhere; }
 .library-upload-progress {
   position: absolute;
   inset-inline: 0;

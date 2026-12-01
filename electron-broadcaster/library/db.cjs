@@ -721,13 +721,13 @@ function deleteMissing(existingPaths) {
 	  db().prepare(`DELETE FROM media_items WHERE path NOT IN (${placeholders})`).run(...existingPaths);
   bumpMediaRevision();
 	}
-function deleteMissingForSource(sourceId, existingPaths = []) {
+function deleteMissingForSource(sourceId, existingPaths = [], scanStartedAt = 0) {
   if (!sourceId) return 0;
   if (!_db) {
     const keep = new Set(existingPaths || []);
     const removedIds = new Set();
     _mediaFallback.media_items = _mediaFallback.media_items.filter((item) => {
-      if (String(item.source_id || '') !== String(sourceId)) return true;
+      if (String(item.source_id || '') !== String(sourceId) || (scanStartedAt && item.added_at >= scanStartedAt)) return true;
       const keepItem = keep.has(item.path);
       if (!keepItem) removedIds.add(String(item.id));
       return keepItem;
@@ -742,7 +742,7 @@ function deleteMissingForSource(sourceId, existingPaths = []) {
     bumpMediaRevision();
     return removedIds.size;
   }
-  if (!existingPaths.length) {
+  if (!existingPaths.length && !scanStartedAt) {
     const count = Number(db().prepare('SELECT COUNT(*) AS count FROM media_items WHERE source_id = ?').get(sourceId)?.count || 0);
     db().prepare('DELETE FROM subtitles WHERE media_id IN (SELECT id FROM media_items WHERE source_id = ?)').run(sourceId);
     db().prepare('DELETE FROM watch_progress WHERE media_id IN (SELECT id FROM media_items WHERE source_id = ?)').run(sourceId);
@@ -751,8 +751,8 @@ function deleteMissingForSource(sourceId, existingPaths = []) {
     return count;
   }
   const keep = new Set(existingPaths.map(String));
-  const staleIds = db().prepare('SELECT id, path FROM media_items WHERE source_id = ?').all(sourceId)
-    .filter((row) => !keep.has(String(row.path)))
+  const staleIds = db().prepare('SELECT id, path, added_at FROM media_items WHERE source_id = ?').all(sourceId)
+    .filter((row) => !keep.has(String(row.path)) && (!scanStartedAt || Number(row.added_at || 0) < scanStartedAt))
     .map((row) => row.id);
   if (!staleIds.length) return 0;
   db().transaction((ids) => {

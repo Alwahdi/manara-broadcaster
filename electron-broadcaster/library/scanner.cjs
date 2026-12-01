@@ -325,6 +325,7 @@ async function performScanAll({ tmdbKey, tmdbLang = 'ar', thumbnailDir = '', sou
     const initialErrorCount = report.permissionErrors.length;
     const walkReport = { folderCount: 0, permissionErrors: [] };
     const isExcluded = excludeMatcher(lp);
+    const scanStartedAt = Date.now();
     const files = await walk(lp.path, [], walkReport, { isExcluded });
     report.permissionErrors.push(...walkReport.permissionErrors);
     const allFiles = [];
@@ -444,7 +445,7 @@ async function performScanAll({ tmdbKey, tmdbLang = 'ar', thumbnailDir = '', sou
       });
     }
     const incomplete = report.permissionErrors.length > initialErrorCount;
-    if (!incomplete) report.removedMissing += Number(db.deleteMissingForSource(lp.id, seenMedia) || 0);
+    if (!incomplete) report.removedMissing += Number(db.deleteMissingForSource(lp.id, seenMedia, scanStartedAt) || 0);
     db.updatePathStatus(lp.id, {
       status: incomplete ? 'permission_error' : 'connected',
       lastError: incomplete ? 'تعذر قراءة بعض المحتوى. تم الاحتفاظ بالفهرس السابق؛ تحقق من اتصال المصدر وصلاحيات القراءة ثم أعد الفحص.' : '',

@@ -14,6 +14,12 @@ Packaged apps check for updates on startup and every 6 hours. The WIVA Agent
 window also includes a manual update check and install button when an update is
 ready.
 
+## v2.6.71
+
+- Upload from the library landing page or choose a source and browse into an empty folder with admin access.
+- Continue multi-file uploads after individual failures and show which files were saved or rejected.
+- Keep partial uploads out of the library, report storage errors clearly, and preserve new uploads during an overlapping library scan.
+
 ## v2.6.70
 
 - Import large IPTV catalogs incrementally, filter to live TV, and select channels by name or group before saving them together.

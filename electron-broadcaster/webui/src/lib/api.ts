@@ -183,7 +183,7 @@ export interface LibraryUploadResult {
     ok?: boolean;
     status?: LibraryScanStatus;
     [k: string]: unknown;
-  };
+  } | null;
 }
 
 export interface Channel {
@@ -469,13 +469,16 @@ export const api = {
       if (event.lengthComputable && onProgress) onProgress(Math.round((event.loaded / event.total) * 100));
     };
     xhr.onerror = () => reject(new ApiError("تعذر الاتصال أثناء رفع الملف.", 0));
+    xhr.onabort = () => reject(new ApiError("انقطع رفع الملف.", 0));
     xhr.onload = () => {
       let payload: unknown = undefined;
       try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : undefined; } catch { payload = xhr.responseText; }
-      if (xhr.status >= 200 && xhr.status < 300) return resolve(payload as LibraryUploadResult);
+      if (xhr.status >= 200 && xhr.status < 300 && payload && typeof payload === "object" && "ok" in payload && payload.ok === true) {
+        return resolve(payload as LibraryUploadResult);
+      }
       const message = payload && typeof payload === "object" && "message" in payload
         ? String((payload as { message: unknown }).message)
-        : `تعذر رفع الملف (${xhr.status})`;
+        : xhr.status === 401 ? "جلسة الإدارة انتهت. سجّل الدخول وأعد المحاولة." : "تعذر تأكيد حفظ الملف.";
       reject(new ApiError(message, xhr.status, payload));
     };
     xhr.send(file);

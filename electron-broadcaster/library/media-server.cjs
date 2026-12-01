@@ -706,9 +706,8 @@ function isDirectoryLikeEntry(entry, parentPath) {
 }
 
 function isWithinPath(rootPath, targetPath) {
-  const root = path.resolve(String(rootPath || ''));
-  const target = path.resolve(String(targetPath || ''));
-  return target === root || target.startsWith(root + path.sep);
+  const relative = path.relative(path.resolve(rootPath), path.resolve(targetPath));
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
 }
 
 const UPLOAD_KIND_BY_EXT = new Map([
@@ -729,8 +728,8 @@ const MAX_LIBRARY_UPLOAD_BYTES = 20 * 1024 * 1024 * 1024;
 
 function safeUploadName(value = '') {
   const base = path.basename(String(value || '')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
-  if (!base || base === '.' || base === '..' || base.startsWith('.')) return '';
-  return base.slice(0, 240);
+  if (!base || base.startsWith('.') || base.length > 240 || /^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])\s*(?:\.|$)/i.test(base)) return '';
+  return base;
 }
 
 function sameOriginMutation(req) {
@@ -745,7 +744,7 @@ function sameOriginMutation(req) {
 async function receiveLibraryUpload(req, targetPath) {
   const declared = Number(req.headers['content-length'] || 0);
   if (declared > MAX_LIBRARY_UPLOAD_BYTES) throw new Error('upload_too_large');
-  const tempPath = `${targetPath}.wiva-upload-${crypto.randomBytes(6).toString('hex')}`;
+  const tempPath = path.join(path.dirname(targetPath), `.wiva-upload-${crypto.randomBytes(12).toString('hex')}.part`);
   let received = 0;
   const limiter = new Transform({
     transform(chunk, _encoding, callback) {
@@ -754,15 +753,26 @@ async function receiveLibraryUpload(req, targetPath) {
       callback(null, chunk);
     },
   });
+  const abort = (error) => limiter.destroy(error);
+  const onClose = () => { if (!req.complete) abort(new Error('upload_interrupted')); };
+  req.on('error', abort);
+  req.on('close', onClose);
   try {
-    await pipeline(req, limiter, fs.createWriteStream(tempPath, { flags: 'wx' }));
+    const writing = pipeline(limiter, fs.createWriteStream(tempPath, { flags: 'wx' }));
+    req.pipe(limiter);
+    await writing;
     if (!received) throw new Error('empty_upload');
+    if (!req.complete || (declared > 0 && declared !== received)) throw new Error('upload_interrupted');
     if (fs.existsSync(targetPath)) throw new Error('file_exists');
     fs.renameSync(tempPath, targetPath);
     return received;
   } catch (error) {
     try { fs.rmSync(tempPath, { force: true }); } catch {}
     throw error;
+  } finally {
+    req.unpipe(limiter);
+    req.off('error', abort);
+    req.off('close', onClose);
   }
 }
 
@@ -835,6 +845,7 @@ function cachedLibraryBrowsePayload(query = {}) {
     sourceId: query.sourceId ? String(query.sourceId) : '',
     path: normalizeRelativePath(query.path || ''),
     search: normalizeLibrarySearchText(query.search || ''),
+    manage: query.manage === true,
   });
   const cached = libraryBrowseCache.get(key);
   if (cached && Date.now() - cached.at < LIBRARY_BROWSE_CACHE_TTL_MS) {
@@ -1009,7 +1020,7 @@ function buildLibraryBrowseIndex() {
   return index;
 }
 
-function entriesForSource(source, currentPath = '', index = buildLibraryBrowseIndex()) {
+function entriesForSource(source, currentPath = '', index = buildLibraryBrowseIndex(), manage = false) {
   const folders = new Map();
   const files = [];
   const sourceId = String(source.id);
@@ -1029,7 +1040,7 @@ function entriesForSource(source, currentPath = '', index = buildLibraryBrowseIn
           const fullPath = path.join(target, entry.name);
           if (excluded(fullPath)) continue;
           const rel = normalizeRelativePath(path.relative(root, fullPath));
-          if (!rel || folders.has(rel) || source.hideEmptyFolders !== false) continue;
+          if (!rel || folders.has(rel) || (!manage && source.hideEmptyFolders !== false)) continue;
           folders.set(rel, {
             type: 'folder',
             sourceId,
@@ -1076,7 +1087,7 @@ function libraryBrowsePayload(query = {}) {
   if (!sourceId) {
     const entries = sources.flatMap((source) => {
       const sourceItems = index.itemsBySource.get(String(source.id)) || [];
-      const directEntries = entriesForSource(source, '', index);
+      const directEntries = entriesForSource(source, '', index, query.manage);
       if (directEntries.length) return directEntries;
       if (source.online !== false) return [];
       const coverItem = sourceItems.find((item) => item.poster || item.backdrop) || sourceItems[0] || null;
@@ -1106,7 +1117,7 @@ function libraryBrowsePayload(query = {}) {
     source,
     path: currentPath,
     breadcrumbs: crumbs,
-    entries: source ? entriesForSource(source, currentPath, index) : [],
+    entries: source ? entriesForSource(source, currentPath, index, query.manage) : [],
     sources,
   };
 }
@@ -1800,8 +1811,8 @@ function createHandler(options = {}) {
     }
     if (u.pathname === '/api/library/browse') {
       if (!featureAllowed(options, 'media')) return denyFeature(req, res, options, 'media');
-      res.setHeader('Cache-Control', 'private, max-age=15');
-      return sendJson(res, 200, cachedLibraryBrowsePayload(u.query));
+      const manage = u.query.manage === '1' && isAdminRequest(req, options);
+      return sendJson(res, 200, cachedLibraryBrowsePayload({ ...u.query, manage }));
     }
     // --- Modern web UI admin API: library sources ---
     if (u.pathname === '/api/admin/library/sources' && req.method === 'GET') {
@@ -2550,15 +2561,21 @@ function createHandler(options = {}) {
         if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
           return sendJson(res, 404, { ok: false, error: 'folder_not_found', message: 'المجلد المحدد غير موجود.' });
         }
+        const realRoot = await fs.promises.realpath(root);
+        const realDir = await fs.promises.realpath(targetDir);
+        if (!isWithinPath(realRoot, realDir) || excluded(path.resolve(root, path.relative(realRoot, realDir)))) {
+          return sendJson(res, 403, { ok: false, error: 'folder_not_allowed', message: 'لا يمكن الرفع إلى هذا المجلد.' });
+        }
         const fileName = safeUploadName(u.query.name || req.headers['x-wiva-file-name'] || '');
+        if (!fileName) return sendJson(res, 400, { ok: false, error: 'invalid_name', message: 'اسم الملف غير صالح أو طويل جدًا.' });
         const ext = path.extname(fileName).toLowerCase();
-        if (!fileName || (!UPLOAD_KIND_BY_EXT.has(ext) && !UPLOAD_COMPANION_EXT.has(ext))) {
+        if (!UPLOAD_KIND_BY_EXT.has(ext) && !UPLOAD_COMPANION_EXT.has(ext)) {
           return sendJson(res, 400, { ok: false, error: 'unsupported_file', message: 'صيغة الملف غير مدعومة.' });
         }
         const target = path.join(targetDir, fileName);
         if (!isWithinPath(targetDir, target)) return sendJson(res, 400, { ok: false, error: 'invalid_name', message: 'اسم الملف غير صالح.' });
         if (fs.existsSync(target)) return sendJson(res, 409, { ok: false, error: 'file_exists', message: 'يوجد ملف بالاسم نفسه داخل هذا المجلد.' });
-        const bytes = await receiveLibraryUpload(req, target);
+        const bytes = await receiveLibraryUpload(req, path.join(realDir, fileName));
         let media = null;
         const kind = UPLOAD_KIND_BY_EXT.get(ext);
         if (kind && !(kind === 'image' && isArtworkCompanionFile(fileName))) {
@@ -2590,16 +2607,24 @@ function createHandler(options = {}) {
           message: normalizeRelativePath(path.relative(root, target)),
         });
         webui.broadcast('library', { sourceId: source.id, path: relativeFolder, uploaded: fileName });
-        const scan = await requestLibraryScan(options, { reason: 'library-upload', sourceId: source.id });
+        const scan = await requestLibraryScan(options, { reason: 'library-upload', sourceId: source.id }).catch(() => null);
         return sendJson(res, 200, { ok: true, name: fileName, bytes, media, scan });
       } catch (e) {
-        const status = e.message === 'file_exists' ? 409 : e.message === 'upload_too_large' ? 413 : 500;
-        const message = e.message === 'file_exists'
-          ? 'يوجد ملف بالاسم نفسه داخل هذا المجلد.'
-          : e.message === 'upload_too_large'
-            ? 'حجم الملف أكبر من الحد المسموح.'
-            : e.message === 'empty_upload' ? 'الملف فارغ.' : 'تعذر رفع الملف الآن.';
-        return sendJson(res, status, { ok: false, error: e.message, message });
+        if (res.destroyed || (!req.complete && req.destroyed)) return;
+        if (!req.complete) res.setHeader('Connection', 'close');
+        const [status, error, message] = ({
+          file_exists: [409, 'file_exists', 'يوجد ملف بالاسم نفسه داخل هذا المجلد.'],
+          upload_too_large: [413, 'upload_too_large', 'حجم الملف أكبر من الحد المسموح.'],
+          empty_upload: [400, 'empty_upload', 'الملف فارغ.'],
+          upload_interrupted: [400, 'upload_interrupted', 'انقطع نقل الملف. أعد المحاولة.'],
+          ENOENT: [404, 'folder_not_found', 'المجلد المحدد غير موجود.'],
+          ENAMETOOLONG: [400, 'invalid_name', 'اسم الملف أو مساره طويل جدًا.'],
+          EACCES: [403, 'folder_not_writable', 'تعذر الكتابة في المجلد. تحقق من صلاحياته.'],
+          EPERM: [403, 'folder_not_writable', 'تعذر الكتابة في المجلد. تحقق من صلاحياته.'],
+          EROFS: [403, 'folder_not_writable', 'المجلد موجود على قرص للقراءة فقط.'],
+          ENOSPC: [507, 'insufficient_space', 'المساحة على القرص غير كافية لرفع الملف.'],
+        })[e.code || e.message] || [500, 'upload_failed', 'تعذر رفع الملف الآن.'];
+        return sendJson(res, status, { ok: false, error, message });
       }
     }
     if (u.pathname === '/api/admin/upload' && req.method === 'POST') {

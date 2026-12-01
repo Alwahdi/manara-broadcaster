@@ -21,6 +21,9 @@ let signedIn = false;
 let failLogout = false;
 let activationState = 'active';
 let listRequests = 0;
+let manageLibrary = false;
+let librarySources = [];
+let uploads = [];
 let favoriteIds = ['11'];
 let watchLaterIds = ['12'];
 const media = [
@@ -30,13 +33,14 @@ const media = [
 ];
 const viewerState = () => ({
   account: signedIn ? { id: 1, name: 'Fixture viewer', phone: '0000000000' } : null,
-  permissions: { manageLibrary: false }, libraryPolicy: { downloadsEnabled: false },
+  permissions: { manageLibrary }, libraryPolicy: { downloadsEnabled: false },
   favorites: media.filter((item) => favoriteIds.includes(String(item.id))), favoriteIds,
   watchLater: media.filter((item) => watchLaterIds.includes(String(item.id))), watchLaterIds,
   history: [{ mediaId: '13', media: media[2], position: 45, duration: 100 }],
 });
 const server = http.createServer((req, res) => {
-  const pathname = new URL(req.url, 'http://localhost').pathname;
+  const url = new URL(req.url, 'http://localhost');
+  const { pathname, searchParams } = url;
   const json = (data, status = 200) => {
     res.writeHead(status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(data));
@@ -55,6 +59,16 @@ const server = http.createServer((req, res) => {
         return;
       }
       if (pathname === '/api/admin/update/check') { stateRevision++; settings.networkName = `Server network ${stateRevision}`; return json({ ok: true }); }
+      if (pathname === '/api/admin/library/upload') {
+        req.resume();
+        req.on('end', () => {
+          const { name, sourceId, path } = Object.fromEntries(searchParams);
+          if (name === 'duplicate.txt') return json({ ok: false, message: 'يوجد ملف بالاسم نفسه' }, 409);
+          uploads.push({ name, sourceId, path });
+          json({ ok: true, name, bytes: 1 });
+        });
+        return;
+      }
       if (pathname === '/api/viewer/list') {
         listRequests++;
         const parts = [];
@@ -88,6 +102,18 @@ const server = http.createServer((req, res) => {
     if (pathname === '/api/viewer/state') return json(viewerStatus === 200 ? viewerState() : { error: 'Viewer fixture unavailable' }, viewerStatus);
     if (pathname === '/api/viewer/messages') return json({ messages: [] });
     if (pathname === '/api/library') return json({ items: media });
+    if (pathname === '/api/library/browse') {
+      const sourceId = searchParams.get('sourceId') || '';
+      const folder = searchParams.get('path') || '';
+      const entries = uploads.filter(item => item.path === folder && (!sourceId || item.sourceId === sourceId))
+        .map((item, index) => ({ type: 'media', name: item.name, path: item.name, online: true,
+          media: { id: 100 + index, title: item.name, kind: 'document' } }));
+      if (sourceId === '2' && !folder && searchParams.get('manage') === '1') {
+        entries.push({ type: 'folder', name: 'Empty folder', path: 'Empty folder', sourceId: '2', online: true });
+      }
+      return json({ sourceId, source: librarySources.find(source => source.id === sourceId),
+        path: folder, breadcrumbs: folder ? [{ name: folder, path: folder }] : [], sources: librarySources, entries });
+    }
     if (/^\/api\/media\/\d+$/.test(pathname)) return json(media.find((item) => item.id === Number(pathname.split('/').pop())));
     if (pathname === '/api/admin/state') return json({ broadcast: channels, iptv: channels, cloudIptv: [] });
     if (pathname === '/api/admin/messages') return json({ messages: [{ id: 1, name: 'Test viewer', message: 'Test message', status: 'new' }] });
@@ -269,6 +295,29 @@ async function main() {
       await replaceInput('#branding-name', 'مسودة ثانية');
       assert.equal(await script('return document.body.innerText.includes("تم الحفظ")'), false, 'old success is not shown for a new draft');
       await discard();
+
+      manageLibrary = true;
+      librarySources = [{ id: '1', name: 'Upload source', online: true }];
+      uploads = [];
+      await visit('/library', 'رفع محتوى');
+      const chooseUploadFiles = (...names) => script('const data = new DataTransfer(); for (const name of arguments) data.items.add(new File(["fixture"], name)); const input = document.querySelector(".library-manager-bar input[type=file]"); input.files = data.files; input.dispatchEvent(new Event("change", { bubbles: true }));', ...names);
+      await chooseUploadFiles('duplicate.txt', 'New document.txt');
+      await wait('document.body.innerText.includes("New document.txt") && document.querySelector(".library-upload-errors")?.textContent.includes("duplicate.txt")');
+      assert.deepEqual(uploads, [{ name: 'New document.txt', sourceId: '1', path: '' }]);
+      assert.equal(await script('return document.documentElement.scrollWidth <= window.innerWidth + 1'), true, 'upload controls fit the viewport');
+
+      librarySources.push({ id: '2', name: 'Other source', online: true });
+      await visit('/library/folders', 'اختر قسمًا');
+      await script('const select = document.querySelector("select[aria-label=\\"قسم الرفع\\"]"); select.value = "2"; select.dispatchEvent(new Event("change", { bubbles: true }));');
+      await wait('document.querySelector("button.folder-card")?.textContent.includes("Empty folder")');
+      await script('document.querySelector("button.folder-card").click()');
+      await wait('new URLSearchParams(location.search).get("path") === "Empty folder" && document.querySelector(".library-manager-bar strong")?.textContent === "Empty folder"');
+      await chooseUploadFiles('Nested document.txt');
+      await wait('document.body.innerText.includes("Nested document.txt")');
+      assert.deepEqual(uploads.at(-1), { name: 'Nested document.txt', sourceId: '2', path: 'Empty folder' });
+      manageLibrary = false;
+      await visit('/library', 'New document.txt');
+      assert.equal(await script('return document.querySelector(".library-manager-bar")'), null, 'public visitors cannot see the upload controls');
 
       await visit('/favorites', 'Favorite fixture');
       assert.equal(await script('return document.querySelector(".topnav a[href=\\"/favorites\\"]") !== null'), true, 'desktop navigation includes My list');

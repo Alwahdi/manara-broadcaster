@@ -27,16 +27,19 @@ export function LibraryFolders() {
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadNotice, setUploadNotice] = useState("");
+  const [uploadFailures, setUploadFailures] = useState<{ name: string; message: string }[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const viewer = useQuery({ queryKey: ["viewer-state"], queryFn: api.viewerState, staleTime: 30_000 });
+  const canManageLibrary = viewer.data?.permissions?.manageLibrary === true;
   const params = useMemo(() => {
     const next: Record<string, string> = {};
     if (sourceId) next.sourceId = sourceId;
     if (path) next.path = path;
+    if (canManageLibrary) next.manage = "1";
     return next;
-  }, [sourceId, path]);
+  }, [sourceId, path, canManageLibrary]);
   const browse = useQuery({
-    queryKey: ["library-browse", sourceId, path],
+    queryKey: ["library-browse", sourceId, path, canManageLibrary],
     queryFn: () => api.libraryBrowse(params),
     placeholderData: keepPreviousData,
     staleTime: 30 * 60_000,
@@ -84,8 +87,8 @@ export function LibraryFolders() {
     const nextSource = String(entry.sourceId);
     const nextPath = entry.path || "";
     queryClient.prefetchQuery({
-      queryKey: ["library-browse", nextSource, nextPath],
-      queryFn: () => api.libraryBrowse({ sourceId: nextSource, ...(nextPath ? { path: nextPath } : {}) }),
+      queryKey: ["library-browse", nextSource, nextPath, canManageLibrary],
+      queryFn: () => api.libraryBrowse({ sourceId: nextSource, ...(nextPath ? { path: nextPath } : {}), ...(canManageLibrary ? { manage: "1" } : {}) }),
       staleTime: 5 * 60_000,
       gcTime: 20 * 60_000,
     });
@@ -108,25 +111,32 @@ export function LibraryFolders() {
     navigateTo(String(entry.sourceId), entry.path || "");
   };
 
-  const uploadFiles = async (event: ChangeEvent<HTMLInputElement>) => {
+  const uploadFiles = async (event: ChangeEvent<HTMLInputElement>, destinationId: number | string, folderPath: string) => {
     const files = Array.from(event.target.files || []);
     event.target.value = "";
-    if (!files.length || !sourceId) return;
+    if (!files.length) return;
     setUploading(true);
+    setUploadProgress(0);
     setUploadNotice("");
+    setUploadFailures([]);
+    const failures: typeof uploadFailures = [];
     try {
       for (let index = 0; index < files.length; index += 1) {
         const file = files[index];
-        await api.uploadLibraryFile(sourceId, path, file, (percent) => {
-          setUploadProgress(Math.round(((index + percent / 100) / files.length) * 100));
-        });
+        try {
+          await api.uploadLibraryFile(destinationId, folderPath, file, (percent) => {
+            setUploadProgress(Math.min(99, Math.round(((index + percent / 100) / files.length) * 100)));
+          });
+        } catch (error) {
+          failures.push({ name: file.name, message: error instanceof Error ? error.message : "تعذر رفع الملف." });
+        }
       }
-      setUploadProgress(100);
-      setUploadNotice(files.length === 1 ? "تم رفع الملف وظهر في المجلد." : `تم رفع ${files.length} ملفات بنجاح.`);
-      await queryClient.invalidateQueries({ queryKey: ["library-browse", sourceId, path] });
-      await browse.refetch();
-    } catch (error) {
-      setUploadNotice(error instanceof Error ? error.message : "تعذر رفع الملفات الآن.");
+      const saved = files.length - failures.length;
+      setUploadFailures(failures);
+      setUploadNotice(saved === 0 ? "تعذّر رفع الملفات المحددة." : `الملفات التي تم رفعها ${saved.toLocaleString("ar")} من ${files.length.toLocaleString("ar")}.`);
+      if (saved) {
+        await queryClient.invalidateQueries({ predicate: (query) => String(query.queryKey[0] || "").startsWith("library") });
+      }
     } finally {
       setUploading(false);
     }
@@ -159,6 +169,9 @@ export function LibraryFolders() {
           const singleSourceMode = (data.sources?.length || 0) === 1;
           const parentPath = data.breadcrumbs.length > 1 ? data.breadcrumbs.at(-2)?.path || "" : "";
           const canGoBack = Boolean(sourceId || path);
+          const onlineSources = (data.sources || []).filter((source) => source.online !== false);
+          const destination = data.source || (!sourceId && onlineSources.length === 1 ? onlineSources[0] : null);
+          const canUpload = destination != null && destination.online !== false && !browse.isPlaceholderData;
           return (
             <section className="folder-browser" aria-label="تصفح الاستراحة">
               {browse.isFetching && !browse.isLoading ? <div className="folder-refresh-line" aria-hidden /> : null}
@@ -197,27 +210,32 @@ export function LibraryFolders() {
                   </span>
                 ))}
               </nav>
-              {viewer.data?.permissions?.manageLibrary && data.source ? (
+              {canManageLibrary ? (
                 <aside className="library-manager-bar" aria-label="إدارة المجلد الحالي">
                   <div>
-                    <span>إدارة هذا المجلد</span>
-                    <strong>{data.breadcrumbs.at(-1)?.name || data.source.name || data.source.label || "القسم"}</strong>
-                    <small>{uploading ? `جاري الرفع ${uploadProgress}%` : uploadNotice || "يمكنك رفع فيديو أو صوت أو كتاب أو مستند أو صورة غلاف هنا."}</small>
+                    <span>الرفع إلى الاستراحة</span>
+                    <strong>{data.breadcrumbs.at(-1)?.name || destination?.name || destination?.label || "اختر وجهة الرفع"}</strong>
+                    <small role="status">{uploading ? `جارٍ الرفع ${uploadProgress}%` : uploadNotice || (canUpload ? "اختر ملفاتك لرفعها إلى هذا المجلد." : onlineSources.length ? "اختر قسمًا متاحًا للرفع." : "أضف مجلدًا من إدارة المكتبة لبدء الرفع.")}</small>
+                    {uploadFailures.length ? <ul className="library-upload-errors" role="alert">
+                      {uploadFailures.map(({ name, message }, index) => <li key={`${name}-${index}`}>{name} — {message}</li>)}
+                    </ul> : null}
                   </div>
                   <div className="library-manager-actions">
-                    <input
-                      ref={fileInput}
-                      type="file"
-                      hidden
-                      multiple
-                      accept={LIBRARY_UPLOAD_ACCEPT}
-                      onChange={uploadFiles}
-                    />
-                    <button type="button" className="btn btn-primary" disabled={uploading} onClick={() => fileInput.current?.click()}>
-                      {uploading ? "جاري الرفع…" : "رفع محتوى"}
-                    </button>
+                    {!sourceId && onlineSources.length > 1 ? (
+                      <select className="input" aria-label="قسم الرفع" value="" disabled={uploading || browse.isPlaceholderData} onChange={(event) => openSource(event.target.value)}>
+                        <option value="" disabled>اختر قسمًا</option>
+                        {onlineSources.map((source) => <option key={source.id} value={source.id}>{source.name || source.label}</option>)}
+                      </select>
+                    ) : null}
+                    {destination ? <>
+                      <input ref={fileInput} type="file" hidden multiple accept={LIBRARY_UPLOAD_ACCEPT}
+                        onChange={(event) => void uploadFiles(event, destination.id, data.path)} />
+                      <button type="button" className="btn btn-primary" disabled={uploading || !canUpload} onClick={() => fileInput.current?.click()}>
+                        {uploading ? "جارٍ الرفع…" : "رفع محتوى"}
+                      </button>
+                    </> : null}
                   </div>
-                  {uploading ? <span className="library-upload-progress"><i style={{ width: `${uploadProgress}%` }} /></span> : null}
+                  {uploading ? <span className="library-upload-progress" role="progressbar" aria-label="تقدم رفع الملفات" aria-valuenow={uploadProgress}><i style={{ width: `${uploadProgress}%` }} /></span> : null}
                 </aside>
               ) : null}
               <ContentSection title={data.source ? "محتوى القسم" : "أقسام الاستراحة"} subtitle="تصفّح المحتوى المتاح داخل الشبكة">
