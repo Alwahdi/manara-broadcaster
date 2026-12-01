@@ -193,6 +193,12 @@ async function main() {
       await input('input', 'http://example.invalid/playlist.m3u');
       await click('معاينة القنوات');
       await wait('document.body.innerText.includes("Test channel B")');
+      await input('#iptv-import-search', 'channel B');
+      await wait('!document.body.innerText.includes("Test channel A")');
+      await replaceInput('#iptv-import-search', '');
+      await wait('document.body.innerText.includes("Test channel A")');
+      await wait('[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "تحديد النتائج" && !b.disabled)');
+      await click('تحديد النتائج');
       await click('إضافة 2');
       assert.equal(await script('return [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "معاينة القنوات").disabled'), true);
       await alert();

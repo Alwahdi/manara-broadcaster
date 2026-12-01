@@ -407,7 +407,9 @@ function HlsPlayer({ src, settings }: { src: string; settings?: ReactNode }) {
         nudgeOffset: 0.1,
         nudgeMaxRetry: 5,
         liveSyncDurationCount: 10,
-        liveMaxLatencyDurationCount: 24,
+        // Let the local relay keep its intentionally delayed start point as
+        // the encoder catches up. HLS.js still seeks if it leaves the window.
+        liveMaxLatencyDurationCount: localIptv ? 45 : 24,
         manifestLoadingTimeOut: 85000,
         manifestLoadingMaxRetry: 3,
         manifestLoadingRetryDelay: 600,
