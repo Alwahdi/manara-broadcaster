@@ -1,4 +1,5 @@
 import type { Channel, LibraryBrowseEntry } from "@/lib/api";
+import { channelSearchText, matchesChannelSearch } from "@/lib/channel-search";
 
 export function publicViewerLabel(value: unknown, fallback = "") {
   const label = String(value || "").trim();
@@ -48,10 +49,10 @@ export function getChannelQualityLabel(channel?: Channel) {
 }
 
 export function filterChannels(channels: Channel[], filter: string, term: string) {
-  const q = term.trim().toLowerCase();
+  const terms = channelSearchText(term).split(" ").filter(Boolean);
   return channels.filter((channel) => {
     const haystack = `${channel.name || ""} ${channel.group || ""} ${channel.category || ""} ${channel.description || ""}`.toLowerCase();
-    const matchesTerm = !q || haystack.includes(q);
+    const matchesTerm = !terms.length || matchesChannelSearch(channelSearchText(haystack), terms);
     const matchesFilter =
       filter === "all" ||
       (filter === "sports" && /sport|رياض|bein|match|كرة/i.test(haystack)) ||

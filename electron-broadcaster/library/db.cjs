@@ -1425,23 +1425,22 @@ function cleanHeaders(value) {
   return out;
 }
 
-function addIptv({ name, url, logo, category, enabled, transferLimitBytes, headers }) {
-  const nextId = _channels.iptv.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
-  const row = {
-    id: nextId,
-    name,
-    url,
-    logo: logo || null,
-    category: category || null,
-    headers: cleanHeaders(headers),
-    transferLimitBytes: cleanLimitBytes(transferLimitBytes),
-    enabled: enabled === false || enabled === 0 ? 0 : 1,
-    added_at: Date.now(),
-  };
-  _channels.iptv = [row, ..._channels.iptv];
-  saveChannelsFile();
-  return nextId;
+function addIptvBatch(channels) {
+  if (!channels.length) return [];
+  const previous = _channels.iptv;
+  let nextId = previous.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0);
+  const addedAt = Date.now();
+  const rows = channels.map(({ name, url, logo, category, enabled, transferLimitBytes, headers }) => ({
+    id: ++nextId, name, url, logo: logo || null, category: category || null, headers: cleanHeaders(headers),
+    transferLimitBytes: cleanLimitBytes(transferLimitBytes), enabled: enabled === false || enabled === 0 ? 0 : 1, added_at: addedAt,
+  }));
+  _channels.iptv = [...rows.slice().reverse(), ...previous];
+  try { saveChannelsFile(); }
+  catch (error) { _channels.iptv = previous; throw error; }
+  return rows.map(row => row.id);
 }
+
+function addIptv(channel) { return addIptvBatch([channel])[0]; }
 function updateIptv(id, patch) {
   const cur = getIptv(id);
   if (!cur) return null;
@@ -1598,7 +1597,7 @@ module.exports = {
   listPaths, addPath, removePath, updatePathStatus, updatePath, setPathExcludes, addPathExclude, removePathExclude,
   upsertMedia, upsertMediaBatch, listMedia, getMedia, updateMedia, removeMedia, mediaStats, deleteMissing, deleteMissingForSource,
   setProgress, addSubtitle, listSubtitles, getSubtitle,
-  listIptv, getIptv, addIptv, updateIptv, removeIptv,
+  listIptv, getIptv, addIptv, addIptvBatch, updateIptv, removeIptv,
   listBroadcastChannels, upsertBroadcastChannel, setBroadcastChannels, removeBroadcastChannel,
   touchSession, addSessionBytes, addAccessLog, listSessions, listAccessLogs,
   viewerState, updateViewerList, recordViewerHistory, listViewers,

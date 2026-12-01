@@ -83,7 +83,8 @@ for (const screen of [channelsAdmin, iptvAdmin]) {
   assert.match(screen, /key=\{String\(editing\.id\)\}/, 'switching channel editors resets the form to the selected channel');
   assert.match(screen, /disabled=\{busy\} onClick=\{onCancel\}/, 'pending saves cannot close the editor');
 }
-assert.match(iptvImport, /disabled=\{commit\.isPending \|\| preview\.isPending/, 'a new preview cannot discard a pending import');
+assert.match(iptvImport, /const busy = preview\.isPending \|\| commit\.isPending/, 'a pending import or preview makes the form busy');
+assert.match(iptvImport, /disabled=\{busy \|\| !\(mode/, 'a new preview cannot discard a pending import');
 assert.match(storageBrowser, /disabled=\{busy\} onClick=\{\(\) => onSelect\(path\)\}/, 'storage selections cannot repeat while saving');
 assert.match(adminLibrary, /busy=\{relink\.isPending\}/);
 assert.match(adminLibrary, /busy=\{addExclude\.isPending\}/);

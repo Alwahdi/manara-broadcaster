@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppLink } from "@/components/AppLink";
 import { api } from "@/lib/api";
@@ -13,19 +13,26 @@ const FILTERS = [
   { value: "movies", label: "أفلام" },
   { value: "kids", label: "أطفال" },
 ];
+const PAGE_SIZE = 48;
 
 export function Live() {
   const state = useQuery({ queryKey: ["viewer-state"], queryFn: api.viewerState, staleTime: 30_000, refetchOnWindowFocus: false });
   const [filter, setFilter] = useState("all");
   const [term, setTerm] = useState("");
+  const [page, setPage] = useState(1);
+  const delayedTerm = useDeferredValue(term);
 
   const channels = useMemo(() => {
     return getViewerChannels(state.data);
   }, [state.data]);
 
   const filtered = useMemo(() => {
-    return filterChannels(channels, filter, term);
-  }, [channels, filter, term]);
+    return filterChannels(channels, filter, delayedTerm);
+  }, [channels, filter, delayedTerm]);
+
+  const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pages);
+  const pageChannels = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   const featured = filtered.find((channel) => channel.enabled !== false && channel.enabled !== 0) || filtered[0] || channels[0];
 
@@ -56,11 +63,11 @@ export function Live() {
           <span>بحث</span>
           <input
             value={term}
-            onChange={(event) => setTerm(event.target.value)}
+            onChange={(event) => { setTerm(event.target.value); setPage(1); }}
             placeholder="ابحث باسم القناة أو التصنيف"
           />
         </label>
-        <CategoryChips items={FILTERS} value={filter} onChange={setFilter} />
+        <CategoryChips items={FILTERS} value={filter} onChange={(value) => { setFilter(value); setPage(1); }} />
       </div>
 
       <QueryBoundary
@@ -89,10 +96,15 @@ export function Live() {
           <>
             <ContentSection title="يبث الآن" subtitle={`${filtered.length} قناة جاهزة للمشاهدة`}>
               <div className="live-channel-grid">
-                {filtered.map((ch) => (
+                {pageChannels.map((ch) => (
                   <ChannelTile key={String(ch.id)} channel={ch} href="/watch/channel/$id" />
                 ))}
               </div>
+              {pages > 1 ? <nav aria-label="صفحات قنوات البث" className="row" style={{ marginTop: 12, flexWrap: "wrap" }}>
+                <button className="btn btn-sm btn-ghost" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>السابق</button>
+                <span>صفحة {currentPage} من {pages}</span>
+                <button className="btn btn-sm btn-ghost" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)}>التالي</button>
+              </nav> : null}
             </ContentSection>
             <ContentSection title="جدول سريع" subtitle="نظرة عملية مناسبة للجوال والكمبيوتر">
               <div className="tv-guide-list">

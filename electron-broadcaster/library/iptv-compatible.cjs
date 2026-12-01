@@ -27,6 +27,7 @@ function createCompatibility(options = {}) {
   const root = fs.mkdtempSync(path.join(options.tempRoot || os.tmpdir(), 'wiva-iptv-'));
   const bridgeToken = crypto.randomBytes(32).toString('hex');
   let stopped = false;
+  let checkingSources = 0;
   const profiles = [
     { height: 360, width: 640, videoKbps: 200, maxKbps: 260, audioKbps: 48 },
     { height: 480, width: 854, videoKbps: 750, maxKbps: 900, audioKbps: 96 },
@@ -66,14 +67,30 @@ function createCompatibility(options = {}) {
     else remove();
   }
 
-  function inspect(key, input) {
+  function inspect(key, input, checkSource) {
     const cached = probes.get(key);
     if (cached && cached.until > Date.now()) return cached.promise;
-    if (probeChildren.size + sessions.size >= maxSessions) return Promise.reject(new Error('capacity'));
+    if (checkingSources + probeChildren.size + sessions.size >= maxSessions) return Promise.reject(new Error('capacity'));
     // Bound metadata as well as worker count. Failed/empty probes are not cached.
     for (const [id, row] of probes) if (row.until <= Date.now()) probes.delete(id);
     if (probes.size >= 256) probes.delete(probes.keys().next().value);
-    const promise = new Promise((resolve, reject) => {
+    const promise = (async () => {
+      let sourceTargetSeconds = 0;
+      if (checkSource) {
+        checkingSources++;
+        try { sourceTargetSeconds = await checkSource(startupBufferSeconds) || 0; }
+        finally { checkingSources--; }
+      }
+      if (stopped) throw new Error('closed');
+      return { ...await probeInput(input), sourceTargetSeconds };
+    })();
+    probes.set(key, { promise, until: Date.now() + 5 * 60 * 1000 });
+    promise.catch(() => { if (probes.get(key)?.promise === promise) probes.delete(key); });
+    return promise;
+  }
+
+  function probeInput(input) {
+    return new Promise((resolve, reject) => {
       let log = '', done = false, child;
       const finish = (error, value) => {
         if (done) return;
@@ -102,12 +119,9 @@ function createCompatibility(options = {}) {
         });
       } catch { finish(new Error('decoder_unavailable')); }
     });
-    probes.set(key, { promise, until: Date.now() + 5 * 60 * 1000 });
-    promise.catch(() => { if (probes.get(key)?.promise === promise) probes.delete(key); });
-    return promise;
   }
 
-  async function prepare(channel, input, force) {
+  async function prepare(channel, input, force, checkSource) {
     if (stopped) throw new Error('closed');
     const key = fingerprint(channel);
     generations.set(String(channel.id), key);
@@ -123,7 +137,7 @@ function createCompatibility(options = {}) {
     const existing = sessions.get(key);
     if (existing && !existing.failed && (!force || existing.transcoded)) { existing.channelIds.add(String(channel.id)); existing.lastHit = Date.now(); return existing; }
     if (existing) dispose(existing);
-    const codecs = await inspect(key, input);
+    const codecs = await inspect(key, input, checkSource);
     if (stopped) throw new Error('closed');
     if (generations.get(String(channel.id)) !== key) throw new Error('source_changed');
     // Every viewer uses one local ingest and a retained segment window, even
@@ -136,6 +150,10 @@ function createCompatibility(options = {}) {
     const dir = path.join(root, id);
     fs.mkdirSync(dir);
     const session = { key, id, dir, channelId: String(channel.id), channelIds: new Set([String(channel.id)]), createdAt: Date.now(), lastHit: Date.now(), failed: false, disposed: false, child: null };
+    // Longer origin segments arrive in bursts. Start farther back in the
+    // shared 60-second window so viewers can ride through those gaps.
+    const originHeadroom = Math.min(codecs.sourceTargetSeconds * 4, 42);
+    session.liveStartOffset = originHeadroom > startupBufferSeconds && originHeadroom >= 24 ? originHeadroom : 0;
     // Rebuild a continuous frame clock: supported codecs can still contain
     // multi-second source timestamp holes that a stream copy preserves.
     const transcode = true;
@@ -187,21 +205,27 @@ function createCompatibility(options = {}) {
     if (res.destroyed || res.writableEnded) return;
     res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store',
       'Retry-After': '3', 'X-Wiva-Playback-Error': reason });
-    res.end(reason === 'capacity' ? 'خادم البث مشغول مؤقتًا. أعد المحاولة.' : 'تعذّر تجهيز صورة البث الآن. نحاول إعادة الاتصال.');
+    res.end({
+      capacity: 'خادم البث مشغول مؤقتًا. أعد المحاولة.',
+      source_missing: 'المزوّد لا يجد بث هذه القناة الآن.',
+      source_forbidden: 'المزوّد رفض تشغيل هذه القناة.',
+      source_empty: 'المزوّد لم يرسل بثًا قابلًا للتشغيل لهذه القناة.',
+    }[reason] || 'تعذّر تجهيز صورة البث الآن. نحاول إعادة الاتصال.');
   }
 
   async function serve(channel, sub, query, req, res, base, hooks) {
     if (sub === 'playback.m3u8') {
       try {
         const input = `http://127.0.0.1:${req.socket.localPort}/iptv/${encodeURIComponent(channel.id)}/index.m3u8?bridge=${bridgeToken}&source=${fingerprint(channel)}`;
-        const session = await prepare(channel, input, query.compat === '1');
+        const session = await prepare(channel, input, query.compat === '1', hooks.checkSource);
         if (res.destroyed) return;
         if (!session) return hooks.direct();
         const deadline = Date.now() + waitMs;
+        const minimumSeconds = Math.max(startupBufferSeconds, session.liveStartOffset);
         while (!session.failed && !session.disposed && !res.destroyed && Date.now() < deadline) {
           session.lastHit = Date.now();
           const window = localWindow(session);
-          if (window.bufferedSeconds >= startupBufferSeconds && window.ready) {
+          if (window.bufferedSeconds >= minimumSeconds && window.ready) {
             // A unique URL isolates segment caches and late events on reconnect.
             res.writeHead(302, { Location: `${base}/compat/${session.id}/index.m3u8`, 'Cache-Control': 'no-store' });
             res.end();
@@ -210,7 +234,11 @@ function createCompatibility(options = {}) {
           await new Promise((resolve) => setTimeout(resolve, 150));
         }
         error(res);
-      } catch (e) { error(res, 503, e.message === 'capacity' ? 'capacity' : 'unavailable'); }
+      } catch (e) {
+        const sourceStatus = { source_missing: 404, source_forbidden: 403, source_empty: 422 }[e.code];
+        if (sourceStatus) error(res, sourceStatus, e.code);
+        else error(res, 503, e.message === 'capacity' ? 'capacity' : 'unavailable');
+      }
       return;
     }
     const match = /^compat\/([a-f0-9]{24})\/(index\.m3u8|variant[0-2]\.m3u8|segment[0-2]_\d{9}\.ts)$/.exec(sub);
@@ -241,7 +269,13 @@ function createCompatibility(options = {}) {
           }
         }
         body = await cached.promise;
-      } else body = await fs.promises.readFile(file);
+      } else {
+        body = await fs.promises.readFile(file);
+        if (session.liveStartOffset && match[2].startsWith('variant')) {
+          body = Buffer.from(body.toString('utf8').replace(/^#EXTM3U\r?\n/,
+            `#EXTM3U\n#EXT-X-START:TIME-OFFSET=-${session.liveStartOffset}\n`));
+        }
+      }
       if (res.destroyed) return;
       hooks.touch();
       res.writeHead(200, { 'Content-Type': match[2].endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl',

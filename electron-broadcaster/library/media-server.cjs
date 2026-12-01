@@ -8,7 +8,7 @@ const { Readable, Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 const db = require('./db.cjs');
 const iptv = require('./iptv.cjs');
-const { parseM3U, httpUrl: validateIptvUrl, isHlsManifest } = require('./iptv-import.cjs');
+const { parseM3UPreview, parseM3UStream, httpUrl: validateIptvUrl } = require('./iptv-import.cjs');
 const cloudIptv = require('./cloud-iptv.cjs');
 const scanner = require('./scanner.cjs');
 const webui = require('./webui.cjs');
@@ -1944,16 +1944,20 @@ function createHandler(options = {}) {
       if (!requireAdmin(req, res, options, adminBase)) return;
       try {
         const body = await parseJsonBody(req);
-        let content = body.content || '';
-        let baseUrl = body.url ? validateIptvUrl(body.url) : '';
-        if (!content && body.url) {
-          const resp = await fetch(baseUrl, { redirect: 'follow', signal: AbortSignal.timeout(120000) });
-          if (!resp.ok) return sendJson(res, 400, { error: 'fetch_failed', message: `تعذر جلب القائمة (${resp.status}).` });
-          content = await resp.text();
-          baseUrl = resp.url || baseUrl;
-        }
-        const channels = parseM3U(content, { sourceUrl: body.url, baseUrl, name: body.name });
-        return sendJson(res, 200, { channels, count: channels.length, sourceType: isHlsManifest(content) ? 'stream' : 'catalog' });
+        const sourceUrl = body.url ? validateIptvUrl(body.url) : '';
+        const opts = { sourceUrl, name: body.name, liveOnly: body.liveOnly === true, maxRows: 50000 };
+        let preview;
+        if (!body.content && sourceUrl) {
+          const controller = new AbortController();
+          res.once('close', () => controller.abort());
+          const resp = await fetch(sourceUrl, { redirect: 'follow', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]) });
+          if (!resp.ok || !resp.body) {
+            await resp.body?.cancel();
+            return sendJson(res, 400, { error: 'fetch_failed', message: `تعذر جلب القائمة (${resp.status}).` });
+          }
+          preview = await parseM3UStream(resp.body, { ...opts, baseUrl: resp.url || sourceUrl });
+        } else preview = parseM3UPreview(body.content || '', opts);
+        return sendJson(res, 200, { ...preview, count: preview.channels.length });
       } catch (e) { return sendJson(res, e.statusCode || 500, { error: e.code || 'import_failed', message: e.message }); }
     }
     if (u.pathname === '/api/admin/iptv/import/commit' && req.method === 'POST') {
@@ -1963,15 +1967,19 @@ function createHandler(options = {}) {
         const channels = (Array.isArray(body.channels) ? body.channels : [])
           .filter((ch) => ch && ch.url)
           .map((ch) => ({ ...ch, url: validateIptvUrl(ch.url) }));
-        let added = 0;
-        for (const ch of channels) {
-          if (!ch || !ch.url) continue;
-          db.addIptv({ name: ch.name || 'قناة', url: ch.url, category: ch.group || ch.category || '', logo: ch.logo || '', enabled: true });
-          added += 1;
+        if (channels.length > 50000) return sendJson(res, 400, { error: 'catalog_too_large', message: 'حد الاستيراد 50 ألف قناة في الدفعة الواحدة.' });
+        const existing = new Set(db.listIptv().map(channel => channel.url));
+        const fresh = channels.filter(ch => {
+          if (existing.has(ch.url)) return false;
+          existing.add(ch.url);
+          return true;
+        }).map(ch => ({ name: ch.name || 'قناة', url: ch.url, category: ch.group || ch.category || '', logo: ch.logo || '', enabled: true }));
+        const added = db.addIptvBatch(fresh).length;
+        if (added) {
+          if (options.onChannelsChanged) options.onChannelsChanged();
+          webui.broadcast('iptv', { added });
         }
-        if (options.onChannelsChanged) options.onChannelsChanged();
-        webui.broadcast('iptv', { added });
-        return sendJson(res, 200, { ok: true, added });
+        return sendJson(res, 200, { ok: true, added, skipped: channels.length - added });
       } catch (e) { return sendJson(res, e.statusCode || 500, { ok: false, error: e.code || e.message, message: e.message }); }
     }
     // --- Modern web UI admin API: viewers / messages / reports / diagnostics ---

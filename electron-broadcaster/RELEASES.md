@@ -14,6 +14,13 @@ Packaged apps check for updates on startup and every 6 hours. The WIVA Agent
 window also includes a manual update check and install button when an update is
 ready.
 
+## v2.6.70
+
+- Import large IPTV catalogs incrementally, filter to live TV, and select channels by name or group before saving them together.
+- Search IPTV channels using Arabic and English names. Find and switch channels directly from the viewer.
+- Report upstream access errors, missing streams, and clips too short for live playback earlier, while keeping provider URLs and credentials out of viewer responses.
+- Reserve extra playback headroom for live HLS media playlists with long source segments to tolerate later or uneven segment arrivals.
+
 ## v2.6.69
 
 - Distribute each identical IPTV source through one on-demand local ingest shared by local and cloud channel aliases, with adaptive 360p, 480p and 720p H.264/AAC output.

@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppLink, useAppPath } from "@/components/AppLink";
 import { api } from "@/lib/api";
 import { QueryBoundary } from "@/components/States";
 import { ChannelTile, ContentSection, FavoriteButton, ShareButton } from "@/components/common";
 import { WivaMediaPlayer } from "@/components/WivaMediaPlayer";
-import { getViewerChannels } from "./viewer-utils";
+import { filterChannels, getViewerChannels } from "./viewer-utils";
 
 type CaptureQuality = "auto" | "1080" | "720" | "480";
 
@@ -19,19 +19,24 @@ function recommendedCaptureQuality(): Exclude<CaptureQuality, "auto"> {
 export function WatchChannel() {
   const id = useAppPath().split("/").filter(Boolean).at(-1) || "";
   const [selectedQualityId, setSelectedQualityId] = useState(id);
+  const [channelSearch, setChannelSearch] = useState("");
+  const deferredSearch = useDeferredValue(channelSearch);
   const state = useQuery({ queryKey: ["viewer-state"], queryFn: api.viewerState });
   const agent = useQuery({ queryKey: ["agent-state"], queryFn: api.agentState });
+  const channels = useMemo(() => getViewerChannels(state.data), [state.data]);
+  const related = useMemo(() => filterChannels(channels, "all", deferredSearch)
+    .filter(item => String(item.id) !== id).slice(0, 8), [channels, deferredSearch, id]);
 
   useEffect(() => {
     setSelectedQualityId(id);
+    setChannelSearch("");
   }, [id]);
 
   return (
     <div className="watch-channel-page">
       <div className="watch-backdrop" aria-hidden />
       <QueryBoundary query={state}>
-        {(data) => {
-          const channels = getViewerChannels(data);
+        {() => {
           const channel = channels.find((ch) => String(ch.id) === String(id));
           const qualityOptions = Array.isArray(channel?.qualities) ? channel.qualities : [];
           const activeQualityId = qualityOptions.some((quality) => String(quality.id) === String(selectedQualityId))
@@ -42,7 +47,6 @@ export function WatchChannel() {
             : `/iptv/${encodeURIComponent(activeQualityId)}/index.m3u8`;
           const isIptv = channel?.type === "iptv" || String(id).startsWith("cloud-") || src.startsWith("/iptv/");
           const activeQuality = qualityOptions.find((quality) => String(quality.id) === String(activeQualityId));
-          const related = channels.filter((item) => String(item.id) !== String(channel?.id)).slice(0, 8);
           return (
             <>
               <AppLink href="/live" className="btn btn-ghost btn-sm player-back-link">
@@ -80,8 +84,13 @@ export function WatchChannel() {
                 <ShareButton />
                 <AppLink href="/live/guide" className="btn btn-ghost btn-sm">دليل القنوات</AppLink>
               </div>
-              {related.length ? (
+              {channels.length > 1 ? (
                 <ContentSection title="قنوات أخرى" subtitle="انتقل بسرعة إلى بث آخر">
+                  <label className="search-shell" style={{ marginBottom: 12 }}>
+                    <span>ابحث عن قناة أخرى</span>
+                    <input type="search" value={channelSearch} placeholder="اسم القناة" onChange={event => setChannelSearch(event.target.value)} />
+                  </label>
+                  {!related.length ? <p className="state-text" role="status">لا توجد قناة أخرى تطابق البحث.</p> : null}
                   <div className="live-channel-grid horizontal-rail">
                     {related.map((item) => (
                       <ChannelTile key={String(item.id)} channel={item} href="/watch/channel/$id" />
@@ -101,6 +110,13 @@ type HlsErrorData = {
   fatal?: boolean;
   type?: string;
   details?: string;
+  response?: { code?: number };
+};
+
+const PLAYBACK_SOURCE_ERRORS: Partial<Record<number, string>> = {
+  403: "المزوّد رفض تشغيل هذه القناة. جرّب قناة أخرى.",
+  404: "رابط هذه القناة غير متاح عند المزوّد. جرّب قناة أخرى.",
+  422: "المزوّد لم يرسل بثًا حيًا قابلًا للتشغيل لهذه القناة. جرّب قناة أخرى.",
 };
 
 type HlsInstance = {
@@ -173,6 +189,7 @@ function HlsPlayer({ src, settings }: { src: string; settings?: ReactNode }) {
     let stallRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
     let startupTimer: ReturnType<typeof setTimeout> | null = null;
     let hasPlayed = false;
+    let sourceRejected = false;
     let watchdog: ReturnType<typeof setInterval> | null = null;
     let lastProgressAt = Date.now();
     let lastTime = 0;
@@ -197,7 +214,7 @@ function HlsPlayer({ src, settings }: { src: string; settings?: ReactNode }) {
     }
 
     function scheduleRestart(delay = 3500) {
-      if (closed || recoveryTimer) return;
+      if (closed || sourceRejected || recoveryTimer) return;
       const attempt = ++recoveryRef.current.attempts;
       if (attempt > 6) {
         setStatus("");
@@ -213,7 +230,7 @@ function HlsPlayer({ src, settings }: { src: string; settings?: ReactNode }) {
     }
 
     function requestCompatibleVideo() {
-      if (closed || recoveryRef.current.force) return false;
+      if (closed || sourceRejected || recoveryRef.current.force) return false;
       recoveryRef.current.force = true;
       setStatus("جاري تجهيز صورة متوافقة مع جهازك...");
       scheduleRestart(500);
@@ -240,7 +257,7 @@ function HlsPlayer({ src, settings }: { src: string; settings?: ReactNode }) {
     }
 
     function markBuffering() {
-      if (closed) return;
+      if (closed || sourceRejected) return;
       if (!stallRecoveryTimer) {
         stallRecoveryTimer = setTimeout(() => {
           stallRecoveryTimer = null;
@@ -266,7 +283,7 @@ function HlsPlayer({ src, settings }: { src: string; settings?: ReactNode }) {
     }
 
     function markPlaying() {
-      if (closed) return;
+      if (closed || sourceRejected) return;
       if (!media.videoWidth || !media.videoHeight || (typeof media.requestVideoFrameCallback === "function" && !frameSeen)) {
         setStatus("جاري انتظار صورة البث...");
         return;
@@ -328,7 +345,7 @@ function HlsPlayer({ src, settings }: { src: string; settings?: ReactNode }) {
       cleanup();
       setStarted(false);
       setError("");
-      setStatus("جاري تجهيز الصوت والصورة...");
+      setStatus("نتحقق من توفر القناة ونجهّز البث…");
       watchdog = setInterval(checkVideoProgress, 1000);
       const observeFrame = () => {
         if (closed) return;
@@ -340,7 +357,8 @@ function HlsPlayer({ src, settings }: { src: string; settings?: ReactNode }) {
       };
       if (typeof media.requestVideoFrameCallback === "function") frameRequest = media.requestVideoFrameCallback(observeFrame);
       const playbackUrl = new URL(src, window.location.href);
-      if (playbackUrl.origin === window.location.origin && playbackUrl.pathname.startsWith("/iptv/")) {
+      const localIptv = playbackUrl.origin === window.location.origin && playbackUrl.pathname.startsWith("/iptv/");
+      if (localIptv) {
         playbackUrl.pathname = playbackUrl.pathname.replace(/\/(?:index\.m3u8)?$/, "/playback.m3u8");
         if (recoveryRef.current.force) playbackUrl.searchParams.set("compat", "1");
       }
@@ -417,6 +435,16 @@ function HlsPlayer({ src, settings }: { src: string; settings?: ReactNode }) {
       }
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (closed || hlsRef.current !== hls || !data?.fatal) return;
+        const rejected = localIptv && !hasPlayed && data.details === "manifestLoadError"
+          ? PLAYBACK_SOURCE_ERRORS[data.response?.code || 0] : undefined;
+        if (rejected) {
+          sourceRejected = true;
+          cleanup();
+          setStarted(false);
+          setStatus("");
+          setError(rejected);
+          return;
+        }
         if (data.type === Hls.ErrorTypes?.NETWORK_ERROR) {
           setStatus("انقطع الاتصال مؤقتًا، نحاول إعادة التشغيل...");
           try { hls.startLoad?.(); } catch {}

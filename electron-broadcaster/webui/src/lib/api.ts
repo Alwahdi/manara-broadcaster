@@ -484,12 +484,13 @@ export const api = {
   // IPTV
   iptv: () => http.get<{ channels: Channel[] }>("/api/admin/iptv"),
   iptvImportPreview: (body: unknown) =>
-    http.post<{ channels: Channel[]; count: number; sourceType?: "stream" | "catalog"; message?: string }>(
+    http.post<{ channels: Channel[]; count: number; sourceType?: "stream" | "catalog"; skippedOnDemand?: number; message?: string }>(
       "/api/admin/iptv/import/preview",
       body,
+      135_000,
     ),
   iptvImportCommit: (body: unknown) =>
-    http.post<{ ok: boolean; added: number }>("/api/admin/iptv/import/commit", body),
+    http.post<{ ok: boolean; added: number; skipped?: number }>("/api/admin/iptv/import/commit", body),
   addIptv: (body: unknown) => http.post<Channel>("/api/admin/iptv", body),
   updateIptv: (id: number | string, body: unknown) => http.put<Channel>(`/api/admin/iptv/${id}`, body),
   deleteIptv: (id: number | string) => http.del<{ ok: boolean }>(`/api/admin/iptv/${id}`),

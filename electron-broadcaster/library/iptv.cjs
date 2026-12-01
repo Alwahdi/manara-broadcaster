@@ -235,8 +235,9 @@ function playlistContentIssue(body, targetUrl) {
 }
 
 function sendIptvError(res, statusCode, message) {
+  const publicMessage = String(message).replace(/\s*URL:\s*https?:\/\/\S+/gi, '').replace(/https?:\/\/\S+/gi, '[source]');
   if (res.headersSent) {
-    try { res.end(message); } catch {}
+    try { res.end(publicMessage); } catch {}
     return;
   }
   res.writeHead(statusCode, {
@@ -244,9 +245,9 @@ function sendIptvError(res, statusCode, message) {
     'Cache-Control': 'no-cache',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Expose-Headers': 'X-Manara-Error',
-    'X-Manara-Error': encodeURIComponent(message).slice(0, 900),
+    'X-Manara-Error': encodeURIComponent(publicMessage).slice(0, 900),
   });
-  res.end(message);
+  res.end(publicMessage);
 }
 
 function writeBufferToClient(channel, res, body) {
@@ -869,7 +870,7 @@ async function fetchCachedHlsResource(channel, targetUrl, headers, ttlMs, staleM
     const bytes = Buffer.isBuffer(value.body) ? value.body.length : 0;
     if (isPlaylistResponse(targetUrl, value.headers?.['content-type'], value.body)) {
       const issue = playlistContentIssue(value.body.toString('utf8'), targetUrl);
-      if (issue) throw new Error(issue);
+      if (issue) throw Object.assign(new Error(issue), { code: 'invalid_iptv_playlist' });
     }
     if (bytes > HLS_CACHEABLE_MAX_BYTES) {
       HLS_RESOURCE_CACHE.delete(key);
@@ -1052,6 +1053,30 @@ async function serveHlsPlaylist(channel, playlistUrl, baseProxyUrl, req, res, po
   }
 }
 
+// Inspect the same cached manifest the local decoder will read. Provider
+// rejections should reach the viewer before FFmpeg retries a missing stream.
+async function checkHlsPlaybackSource(channel, startupBufferSeconds) {
+  try {
+    const up = await fetchCachedHlsResource(channel, channel.url, upstreamHeaders(channel),
+      HLS_PLAYLIST_CACHE_MS, HLS_PLAYLIST_STALE_MS, HLS_PLAYLIST_TIMEOUT_MS);
+    const reason = { 401: 'source_forbidden', 403: 'source_forbidden', 404: 'source_missing', 410: 'source_missing' }[up.statusCode];
+    if (reason) throw Object.assign(new Error(reason), { code: reason });
+    if (up.statusCode >= 400) return;
+    if (!up.fromCache) addBytes(channel.id, up.body.length, 0);
+    const text = up.body.toString('utf8');
+    if (/#EXT-X-ENDLIST\b/.test(text)) {
+      const duration = [...text.matchAll(/^#EXTINF:([\d.]+)/gm)].reduce((sum, row) => sum + Number(row[1]), 0);
+      if (duration < startupBufferSeconds) throw Object.assign(new Error('source_empty'), { code: 'source_empty' });
+      return;
+    }
+    return Number(text.match(/^#EXT-X-TARGETDURATION\s*:\s*(\d+)\s*$/m)?.[1] || 0);
+  } catch (error) {
+    if (error.code === 'invalid_iptv_playlist') throw Object.assign(new Error('source_empty'), { code: 'source_empty' });
+    if (['source_missing', 'source_forbidden', 'source_empty'].includes(error.code)) throw error;
+    // The relay can still recover from temporary provider or network failures.
+  }
+}
+
 async function serveHlsSegment(channel, segUrl, baseProxyUrl, req, res, policy = {}) {
   try {
     const blocked = limitExceeded(channel, policy);
@@ -1174,6 +1199,7 @@ async function handleRequest(channel, subPath, query, req, res, baseProxyUrl, po
     const blocked = limitExceeded(channel, policy);
     if (blocked) return sendIptvError(res, 429, blocked.message);
     return compatibility.serve(channel, subPath, query, req, res, baseProxyUrl, {
+      checkSource: isHls(channel.url) ? seconds => checkHlsPlaybackSource(channel, seconds) : undefined,
       direct: () => serveHlsPlaylist(channel, channel.url, baseProxyUrl, req, res, policy),
       touch: () => { touchHls(channel.id); touchHlsViewer(channel, req); },
       write: async (body) => { addBytes(channel.id, 0, body.length); await writeBufferToClient(channel, res, body); },

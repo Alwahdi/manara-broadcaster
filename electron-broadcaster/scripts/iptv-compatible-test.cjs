@@ -77,6 +77,24 @@ async function main() {
     const upgraded = await manager.prepare(remuxChannel, 'remux', true);
     assert.equal(upgraded,remux,'already normalized video reuses its worker');
     await waitForIdle(manager);
+    const longOrigin = { id: 'long', url: 'http://example.invalid/long.m3u8' };
+    const longSession = await manager.prepare(longOrigin, 'compatible', false, async () => 10);
+    let longRedirect;
+    const longResponse = { destroyed: false, writableEnded: false,
+      writeHead(code, headers) { assert.equal(code, 302); longRedirect = headers.Location; }, end() {} };
+    const longPending = manager.serve(longOrigin, 'playback.m3u8', {}, { socket: { localPort: 8787 } }, longResponse, '/iptv/long', {});
+    await sleep(240);
+    assert.equal(longRedirect, undefined, 'long live sources need more than the usual 18-second window');
+    for (let i = 0; i < 3; i++) {
+      fs.writeFileSync(path.join(longSession.dir, `variant${i}.m3u8`), '#EXTM3U\n#EXT-X-TARGETDURATION:2\n' + '#EXTINF:2,\nsegment0_000000000.ts\n'.repeat(20));
+    }
+    await longPending;
+    assert.match(longRedirect, /\/index\.m3u8$/);
+    let variant;
+    await manager.serve(longOrigin, `compat/${longSession.id}/variant0.m3u8`, {}, {}, {
+      destroyed: false, writeHead(code) { assert.equal(code, 200); },
+    }, '/iptv/long', { touch() {}, write(body) { variant = body.toString(); } });
+    assert.match(variant, /^#EXT-X-START:TIME-OFFSET=-40$/m, 'viewers start farther behind the local live edge');
     failProbe = true;
     const failed = { id: 'empty', url: 'http://example.invalid/empty.m3u8' };
     await assert.rejects(manager.prepare(failed, 'unsupported', false), /no_video/);
