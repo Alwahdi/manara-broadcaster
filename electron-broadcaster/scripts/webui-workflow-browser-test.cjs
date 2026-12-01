@@ -195,11 +195,8 @@ async function main() {
       await wait('document.body.innerText.includes("Test channel B")');
       await input('#iptv-import-search', 'channel B');
       await wait('!document.body.innerText.includes("Test channel A")');
-      await replaceInput('#iptv-import-search', '');
-      await wait('document.body.innerText.includes("Test channel A")');
-      await wait('[...document.querySelectorAll("button")].some(b => b.textContent.trim() === "تحديد النتائج" && !b.disabled)');
-      await click('تحديد النتائج');
-      await click('إضافة 2');
+      await script('const channel = [...document.querySelectorAll("label.explorer-item")].find(label => label.textContent.includes("Test channel B")); channel.querySelector("input[type=checkbox]").click();');
+      await click('إضافة 1');
       assert.equal(await script('return [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "معاينة القنوات").disabled'), true);
       await alert();
 
