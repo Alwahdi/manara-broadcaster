@@ -1094,3 +1094,28 @@ export async function databaseReady() {
     return Boolean(rows[0]?.ready);
   } catch { return false; }
 }
+
+export async function saveInsight(network: string, id: string, hour: number, version: string, counts: Record<string,number>) {
+  const query = sql();
+  await query`
+    with prune as (
+      delete from wiva_insight_batches
+      where tenant_id=${tenantId()} and bucket < floor(extract(epoch from now())/3600)-719
+    )
+    insert into wiva_insight_batches(tenant_id,network,batch_id,bucket,version,counts)
+    values (${tenantId()},${network},${id},${hour},${version},${JSON.stringify(counts)}::jsonb)
+    on conflict (tenant_id,network,batch_id) do nothing
+  `;
+}
+
+export async function insightSummary() {
+  const query = sql();
+  return query`
+    select network, version, jsonb_object_agg(metric,total) as counts from (
+      select network, version, m.key as metric, sum(m.value::bigint) as total
+      from wiva_insight_batches b cross join lateral jsonb_each_text(b.counts) m
+      where tenant_id=${tenantId()} and bucket between floor(extract(epoch from now())/3600)-23 and floor(extract(epoch from now())/3600)
+      group by network,version,m.key
+    ) totals group by network,version order by network,version
+  `;
+}
