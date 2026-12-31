@@ -1,4 +1,4 @@
-import { Choice } from "@/insights/Choice";
+import { InsightsRuntime } from "@/insights/Choice";
 import type { Metadata, Viewport } from "next";
 import "@/styles/theme.css";
 import "@/styles/layouts.css";
@@ -24,7 +24,7 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="ar" dir="rtl">
-      <body>{children}<Choice /></body>
+      <body>{children}<InsightsRuntime /></body>
     </html>
   );
 }

@@ -1569,7 +1569,10 @@ function createHandler(options = {}) {
       if (!requireAdmin(req, res, options, adminBase)) return;
       res.setHeader('Cache-Control', 'no-store');
       if (process.env.WIVA_INSIGHTS_ENABLED !== '1') return sendJson(res, 200, { enabled: false });
-      try { return sendJson(res, 200, { enabled: true, counts: require('./insights.cjs').get(db.diagnostics()).summary() }); }
+      try {
+        const store = require('./insights.cjs').get(db.diagnostics());
+        return sendJson(res, 200, { enabled: true, counts: store.summary(), history: store.history() });
+      }
       catch { return sendJson(res, 503, {}); }
     }
     if (!isAdminBase && !isAdminApi) res.setHeader('Access-Control-Allow-Origin', '*');
@@ -2854,6 +2857,10 @@ function createHandler(options = {}) {
 function start(port = 8788, options = {}) {
   const server = http.createServer(createHandler(options));
   server.on('error', (e) => console.error('[media-server]', e.message));
+  if (process.env.WIVA_INSIGHTS_ENABLED === '1') server.once('listening', () => {
+    try { require('./insights.cjs').monitor(db.diagnostics(), () => iptv.status(), server); }
+    catch { console.warn('[insights] Local metrics unavailable'); }
+  });
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
   server.requestTimeout = 0;

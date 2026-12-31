@@ -11,6 +11,7 @@ export function playback(add: Add) {
     since = now;
   }
   return (event: string, now: number) => {
+    if (event === "playing" && phase === "wait") add("recoveries");
     if (event === "tick") { if (phase !== "start") close(now); return; }
     if (event === "play" && phase === "idle") {
       if (!started) add("attempts");
@@ -27,7 +28,11 @@ export function playback(add: Add) {
       add("stalls");
     } else if (["pause","seeking","hidden","error","ended","emptied","leave"].includes(event)) {
       close(now);
-      if (event === "error") add("errors");
+      if (event === "error") {
+        add("errors");
+        if (phase === "wait") add("waitFailed");
+        if (phase === "start") add("startFailed");
+      }
       if (phase === "start" && event === "leave") add("abandoned");
       if (["ended","error","emptied","leave"].includes(event)) started = false;
       phase = "idle";
@@ -59,7 +64,11 @@ export function collect() {
   };
   const players = new Map<HTMLVideoElement, ReturnType<typeof playback>>();
   const frames = new WeakMap<HTMLVideoElement, number>();
+  const rendered = new WeakMap<HTMLVideoElement,number>();
   function sample(v: HTMLVideoElement) {
+    const total = v.getVideoPlaybackQuality?.().totalVideoFrames || 0;
+    add("frames", total - (rendered.get(v) ?? total));
+    rendered.set(v,total);
     const dropped = v.getVideoPlaybackQuality?.().droppedVideoFrames || 0;
     add("dropped", dropped - (frames.get(v) ?? dropped));
     frames.set(v, dropped);
@@ -68,6 +77,11 @@ export function collect() {
     const v = e.target;
     if (!(v instanceof HTMLVideoElement) || document.hidden || v.closest("[data-no-insights]")) return;
     if (e.type === "waiting" && (v.paused || v.seeking)) return;
+    if (e.type === "error") {
+      const reason = ["unknownError","aborted","networkError","decodeError","unsupported"][v.error?.code || 0];
+      add(reason || "unknownError");
+    }
+    if (e.type === "playing" && v.videoHeight) add(v.videoHeight >= 1080 ? "fullHD" : v.videoHeight >= 720 ? "hd" : "sd");
     if (!players.has(v)) players.set(v, playback(add));
     players.get(v)!(e.type, performance.now());
     sample(v);
@@ -79,9 +93,10 @@ export function collect() {
   function flush(leaving = false) {
     for (const [v, update] of players) {
       update(!v.isConnected || leaving ? "leave" : document.hidden ? "hidden" : "tick", performance.now());
-      if (document.hidden) frames.delete(v); else sample(v);
+      if (document.hidden) { frames.delete(v); rendered.delete(v); } else sample(v);
       if (!v.isConnected || leaving) players.delete(v);
     }
+    if (document.hidden || leaving) previous = null;
     if (!Object.keys(counts).length) return;
     const data = counts;
     counts = {};
@@ -98,11 +113,46 @@ export function collect() {
     else if (/iPhone|iPad/i.test(navigator.userAgent)) add("ios");
     else add("other");
   }
+  const observers: PerformanceObserver[] = [];
+  if (typeof PerformanceObserver !== "undefined") {
+    for (const type of ["longtask","layout-shift"]) {
+      if (!PerformanceObserver.supportedEntryTypes?.includes(type)) continue;
+      const observer = new PerformanceObserver(list => {
+        if (document.hidden) return;
+        for (const item of list.getEntries()) {
+          if (type === "longtask" && item.duration >= 200) add("blocked");
+          const shift = item as PerformanceEntry & {hadRecentInput?:boolean;value?:number};
+          if (type === "layout-shift" && !shift.hadRecentInput && (shift.value || 0) >= 0.1) add("jumps");
+        }
+      });
+      try { observer.observe({type}); observers.push(observer); } catch { observer.disconnect(); }
+    }
+  }
+  const detach = new MutationObserver(() => {
+    for (const [v, update] of players) if (!v.isConnected) {
+      update("leave",performance.now());
+      players.delete(v);
+    }
+  });
+  detach.observe(document.body,{childList:true,subtree:true});
+  for (const v of document.querySelectorAll("video")) {
+    if (!document.hidden && !v.paused && !v.seeking && v.readyState >= 3 && !v.closest("[data-no-insights]")) {
+      const update = playback(add);
+      update("playing",performance.now());
+      players.set(v,update);
+      sample(v);
+    }
+  }
   let previous: Element | null = null, first = 0, clicks = 0;
   document.addEventListener("click", e => {
     if (!(e.target instanceof Element) || !e.isTrusted || e.target.closest("form,input,textarea,[contenteditable],[data-no-insights]")) return;
     const button = e.target.closest("button,a,[role=button]");
-    if (!button) return;
+    if (!button || document.hidden || button.closest("[data-private], [role=textbox]")) return;
+    if (e.detail > 0 && innerWidth && innerHeight) {
+      const x = Math.min(3,Math.max(0,Math.floor(e.clientX*4/innerWidth)));
+      const y = Math.min(5,Math.max(0,Math.floor(e.clientY*6/innerHeight)));
+      add("grid_"+surface()+"_"+(innerWidth < 600 ? "s" : "l")+"_"+(4*y+x));
+    }
     const now = performance.now();
     if (previous !== button || now - first > 1200) { first = now; clicks = 0; }
     previous = button;
@@ -122,17 +172,11 @@ export function collect() {
       }
     }
   }, opts);
-  window.addEventListener("wiva-feedback", e => {
-    const i = (e as CustomEvent).detail;
-    if (Number.isInteger(i) && i >= 0 && i < 3) {
-      add(["feedbackStall","feedbackAV","feedbackUX"][i]);
-      flush();
-    }
-  }, opts);
   const timer = setInterval(() => flush(), 30000);
-  let path = "";
+  let path = location.pathname;
+  if (!document.hidden) view();
   const layout = setInterval(() => {
     if (!document.hidden && path !== location.pathname) { path = location.pathname; view(); }
   }, 1000);
-  return () => { abort.abort(); clearInterval(timer); clearInterval(layout); players.clear(); };
+  return () => { detach.disconnect(); observers.forEach(o=>o.disconnect()); abort.abort(); clearInterval(timer); clearInterval(layout); players.clear(); };
 }

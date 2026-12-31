@@ -1111,11 +1111,21 @@ export async function saveInsight(network: string, id: string, hour: number, ver
 export async function insightSummary() {
   const query = sql();
   return query`
-    select network, version, jsonb_object_agg(metric,total) as counts from (
-      select network, version, m.key as metric, sum(m.value::bigint) as total
+    with hourly as (
+      select network, version, bucket, m.key as metric, sum(m.value::bigint) as total
       from wiva_insight_batches b cross join lateral jsonb_each_text(b.counts) m
-      where tenant_id=${tenantId()} and bucket between floor(extract(epoch from now())/3600)-23 and floor(extract(epoch from now())/3600)
-      group by network,version,m.key
-    ) totals group by network,version order by network,version
+      where tenant_id=${tenantId()} and bucket between floor(extract(epoch from now())/3600)-167 and floor(extract(epoch from now())/3600)
+      group by network,version,bucket,m.key
+    ), totals as (
+      select network,version,metric,sum(total) as total from hourly
+      where bucket >= floor(extract(epoch from now())/3600)-23 group by network,version,metric
+    ), series as (
+      select network,version,bucket,jsonb_object_agg(metric,total) as counts
+      from hourly where metric not like 'grid%' group by network,version,bucket
+    )
+    select network,version,jsonb_object_agg(metric,total) as counts,
+      (select jsonb_agg(jsonb_build_object('hour',s.bucket,'counts',s.counts) order by s.bucket)
+       from series s where s.network=t.network and s.version=t.version) as history
+    from totals t group by network,version order by network,version
   `;
 }

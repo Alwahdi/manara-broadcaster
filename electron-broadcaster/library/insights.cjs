@@ -1,11 +1,13 @@
 'use strict';
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
-const keys = 'views tiny phone medium wide portrait landscape overflow android ios other rapid jsErrors attempts starts startMs stalls waitMs watchMs dropped errors abandoned feedbackStall feedbackAV feedbackUX adminViews adminRapid adminOverflow setupViews setupRapid setupOverflow watchViews watchRapid watchOverflow viewerViews viewerRapid viewerOverflow liveStalls mediaStalls'.split(' ');
-function valid(row) {
+const keys = 'views tiny phone medium wide portrait landscape overflow android ios other rapid jsErrors attempts starts startMs stalls waitMs watchMs dropped errors abandoned feedbackStall feedbackAV feedbackUX adminViews adminRapid adminOverflow setupViews setupRapid setupOverflow watchViews watchRapid watchOverflow viewerViews viewerRapid viewerOverflow liveStalls mediaStalls frames recoveries waitFailed startFailed unknownError aborted networkError decodeError unsupported fullHD hd sd blocked jumps'.split(' ');
+const hostKeys = 'samples cpuPct cpuHigh memoryPct memoryHigh rssMB totalMB cores activeStreams sourceErrors sourceRequests ttfbSum ttfbN cacheHits cacheMisses upstreamKB downstreamKB diskLow'.split(' ');
+const grid = /^grid_(admin|setup|watch|viewer)_[sl]_([0-9]|1[0-9]|2[0-3])$/;
+function valid(row, trusted = false) {
   return !!row && typeof row === 'object' && !Array.isArray(row) &&
     Object.keys(row).length > 0 && Object.entries(row).every(([k,v]) =>
-      keys.includes(k) && Number.isSafeInteger(v) && v >= 0 && v <= 86400000);
+      (keys.includes(k) || grid.test(k) || (trusted && hostKeys.includes(k))) && Number.isSafeInteger(v) && v >= 0 && v <= 86400000);
 }
 function create(db, version, env = process.env, post = fetch) {
   db.exec('CREATE TABLE IF NOT EXISTS insight (id TEXT PRIMARY KEY, hour INTEGER, version TEXT, payload TEXT, state INTEGER)');
@@ -27,14 +29,24 @@ function create(db, version, env = process.env, post = fetch) {
     limits.set(ip, {minute,n:1});
     return true;
   }
-  function record(data) {
-    if (!valid(data)) return false;
+  function record(data, trusted = false) {
+    if (!valid(data, trusted)) return false;
     const h = hour();
     const row = latest.get(h,version);
     const sum = row ? JSON.parse(row.payload) : {};
     for (const [key,n] of Object.entries(data)) sum[key] = Math.min(1e12,(sum[key] || 0)+n);
     save.run(row?.id || randomUUID(),h,version,JSON.stringify(sum));
     return true;
+  }
+  function history() {
+    prune();
+    const buckets = new Map();
+    for (const row of db.prepare('SELECT hour,payload FROM insight ORDER BY hour').all()) {
+      const counts = buckets.get(row.hour) || {};
+      for (const [k,v] of Object.entries(JSON.parse(row.payload))) counts[k] = (counts[k]||0)+v;
+      buckets.set(row.hour,counts);
+    }
+    return [...buckets].map(([hour,counts])=>({hour,counts}));
   }
   function summary() {
     prune();
@@ -64,7 +76,7 @@ function create(db, version, env = process.env, post = fetch) {
     } finally { sending = false; }
   }
   prune();
-  return {record,summary,sync,accept};
+  return {record,summary,sync,accept,history};
 }
 
 let instance;
@@ -76,6 +88,7 @@ function get(diag) {
   instance = create(new SQLite(path.join(path.dirname(file),'insights.sqlite')),require('../package.json').version);
   const tick = () => instance.sync().catch(() => {});
   setInterval(tick,300000).unref();
+  setImmediate(tick);
   return instance;
 }
 async function ingest(req,diag) {
@@ -84,9 +97,68 @@ async function ingest(req,diag) {
   let body = '';
   for await (const chunk of req) {
     body += chunk;
-    if (body.length > 2048) return 413;
+    if (body.length > 12288) return 413;
   }
   try { return store.record(JSON.parse(body)) ? 202 : 400; }
   catch { return 400; }
 }
-module.exports = {create,valid,get,ingest};
+// Only the Agent can produce host counters. Never serialize channel names,
+// addresses, raw exceptions, file paths or per-client data.
+function monitor(diag, status, server) {
+  const os = require('node:os');
+  const fs = require('node:fs');
+  const store = get(diag);
+  if (process.env.WIVA_INSIGHTS_HOST !== '1') return;
+  let last = new Map();
+  function times() {
+    return os.cpus().reduce(([idle,total],cpu) => [
+      idle + cpu.times.idle, total + Object.values(cpu.times).reduce((a,b)=>a+b,0)
+    ],[0,0]);
+  }
+  let [idle,total] = times();
+  const timer = setInterval(() => {
+    try {
+      const [i,t] = times();
+      const cpu = Math.min(100,Math.max(0,Math.round(100*(1-(i-idle)/Math.max(1,t-total)))));
+      idle=i; total=t;
+      const memory = Math.round(100*(1-os.freemem()/os.totalmem()));
+      const counters = {
+        samples:1, cpuPct:cpu, cpuHigh:Number(cpu>=90),memoryPct:memory,memoryHigh:Number(memory>=90),
+        rssMB:Math.round(process.memoryUsage().rss/1048576),totalMB:Math.round(os.totalmem()/1048576),
+        cores:os.cpus().length,activeStreams:0,sourceErrors:0,sourceRequests:0,ttfbSum:0,ttfbN:0,
+        cacheHits:0,cacheMisses:0,upstreamKB:0,downstreamKB:0,diskLow:0
+      };
+      const next = new Map();
+      for (const [id,row] of Object.entries(status())) {
+        const prev=last.get(id);
+        const current={};
+        function delta(k) {
+          const value = Math.max(0,Number(row[k])||0);
+          current[k]=value;
+          return !prev ? 0 : value >= prev[k] ? value-prev[k] : value;
+        }
+        counters.activeStreams+=Number(row.viewers)||0;
+        counters.sourceErrors+=delta('errors');
+        const requests = delta('upstreamRequests');
+        counters.sourceRequests+=requests;
+        counters.cacheHits+=delta('cacheHits');
+        counters.cacheMisses+=delta('cacheMisses');
+        counters.upstreamKB+=Math.round(delta('totalUpstreamBytes')/1024);
+        counters.downstreamKB+=Math.round(delta('totalDownstreamBytes')/1024);
+        if(requests && row.lastUpstreamTtfbMs>0) {
+          counters.ttfbSum+=Math.round(row.lastUpstreamTtfbMs); counters.ttfbN++;
+        }
+        next.set(id,current);
+      }
+      last = next;
+      try {
+        const disk=fs.statfsSync(path.dirname(diag.adminStatePath || diag.databasePath));
+        counters.diskLow=Number(disk.blocks>0 && disk.bavail/disk.blocks < 0.05);
+      } catch { /* optional filesystem metric */ }
+      store.record(counters,true);
+    } catch { /* diagnostics must not interrupt playback */ }
+  },60000);
+  timer.unref();
+  server.once('close',()=>clearInterval(timer));
+}
+module.exports = {create,valid,get,ingest,monitor};

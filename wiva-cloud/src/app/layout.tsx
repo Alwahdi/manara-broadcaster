@@ -1,4 +1,4 @@
-import { Choice } from "@/insights/Choice";
+import { InsightsRuntime } from "@/insights/Choice";
 import type { Metadata, Viewport } from "next";
 import "@fontsource/cairo/400.css";
 import "@fontsource/cairo/500.css";
@@ -26,7 +26,7 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="ar" dir="rtl" data-scroll-behavior="smooth">
-      <body>{children}<Choice /></body>
+      <body>{children}<InsightsRuntime /></body>
     </html>
   );
 }

@@ -47,7 +47,7 @@ export async function POST(req: Request) {
       const part = await reader.read();
       if (part.done) break;
       bytes += part.value.length;
-      if (bytes > 4096) { await reader.cancel(); throw new HttpError(413,"size"); }
+      if (bytes > 16384) { await reader.cancel(); throw new HttpError(413,"size"); }
       raw += decoder.decode(part.value,{stream:true});
     }
     let data: unknown;
