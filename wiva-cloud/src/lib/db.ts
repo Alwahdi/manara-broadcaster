@@ -1,3 +1,4 @@
+import { agentQueries } from "@/lib/agent-queries";
 import { neon } from "@neondatabase/serverless";
 import { unstable_cache } from "next/cache";
 import postgres from "postgres";
@@ -977,19 +978,6 @@ export async function auditEvent(actorType: string, actorId: string, action: str
   `;
 }
 
-export async function consumeRateLimit(scope: string, keyHash: string, windowMs: number) {
-  const query = sql();
-  const expiresAt = new Date(Date.now() + windowMs).toISOString();
-  const rows = await query`
-    insert into wiva_cloud_rate_limits (tenant_id, scope, key_hash, count, expires_at)
-    values (${tenantId()}, ${scope}, ${keyHash}, 1, ${expiresAt})
-    on conflict (tenant_id, scope, key_hash) do update set
-      count=case when wiva_cloud_rate_limits.expires_at <= now() then 1 else wiva_cloud_rate_limits.count + 1 end,
-      expires_at=case when wiva_cloud_rate_limits.expires_at <= now() then excluded.expires_at else wiva_cloud_rate_limits.expires_at end
-    returning count
-  `;
-  return Number(rows[0]?.count || 1);
-}
 
 function paymentFromRow(row: Record<string, unknown>): PaymentRequestSummary {
   return {
@@ -1095,18 +1083,6 @@ export async function databaseReady() {
   } catch { return false; }
 }
 
-export async function saveInsight(network: string, id: string, hour: number, version: string, counts: Record<string,number>) {
-  const query = sql();
-  await query`
-    with prune as (
-      delete from wiva_insight_batches
-      where tenant_id=${tenantId()} and bucket < floor(extract(epoch from now())/3600)-719
-    )
-    insert into wiva_insight_batches(tenant_id,network,batch_id,bucket,version,counts)
-    values (${tenantId()},${network},${id},${hour},${version},${JSON.stringify(counts)}::jsonb)
-    on conflict (tenant_id,network,batch_id) do nothing
-  `;
-}
 
 export async function insightSummary() {
   const query = sql();
@@ -1129,3 +1105,5 @@ export async function insightSummary() {
     from totals t group by network,version order by network,version
   `;
 }
+
+export const {consumeRateLimit,saveInsight,agentExchange,insightsReady} = agentQueries(sql);

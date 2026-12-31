@@ -1,3 +1,4 @@
+import { resolveAgent } from "@/lib/agent-access";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { currentViewer, currentAdmin } from "@/lib/auth";
 import { consumeRateLimit, saveInsight } from "@/lib/db";
@@ -27,7 +28,7 @@ export async function POST(req: Request) {
     const auth = req.headers.get("authorization");
     let network = "cloud", rateKey: string;
     if (auth !== null) {
-      const name = agent(auth);
+      const name = resolveAgent(auth) || agent(auth);
       if (!name) throw new HttpError(401,"unauthorized");
       network = name;
       rateKey = "agent:"+name;

@@ -14,6 +14,7 @@ const childProcess = require('child_process');
 const crypto = require('crypto');
 const { loadLocalEnv } = require('./library/env.cjs');
 const loadedEnvFiles = loadLocalEnv(__dirname);
+if (app.isPackaged) require('./library/agent-api.cjs').configure();
 const { startSignalingServer } = require('./server/signaling.cjs');
 const { verifyLicense, getHardwareId } = require('./licensing/verify.cjs');
 const { autoUpdater } = require('electron-updater');

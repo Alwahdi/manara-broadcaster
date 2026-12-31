@@ -60,9 +60,12 @@ function create(db, version, env = process.env, post = fetch) {
     sending = true;
     try {
       prune();
-      const token = env.WIVA_INSIGHTS_TOKEN;
-      if (!env.WIVA_INSIGHTS_URL || !token || token.length < 32) return;
-      const url = new URL(env.WIVA_INSIGHTS_URL);
+      const destination = env.WIVA_INSIGHTS_URL || env.WIVA_INSIGHTS_TOKEN
+        ? { url:env.WIVA_INSIGHTS_URL, token:env.WIVA_INSIGHTS_TOKEN }
+        : require('./agent-api.cjs').target();
+      const token = destination.token;
+      if (!destination.url || !token || token.length < 32) return;
+      const url = new URL(destination.url);
       if (url.protocol !== 'https:' || url.pathname !== '/api/insights' || url.username || url.password || url.search || url.hash) return;
       for (const row of db.prepare('SELECT * FROM insight WHERE state<>2 ORDER BY hour, rowid LIMIT 24').all()) {
         // Freeze before I/O. A concurrent sample gets its own immutable batch.

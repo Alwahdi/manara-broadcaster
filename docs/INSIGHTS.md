@@ -1,6 +1,6 @@
 # WIVA Insights pilot
 
-Both servers default to off. The operator enables automatic aggregate diagnostics once per deployment. The browser runtime renders no controls or prompts. It respects a prior refusal, Global Privacy Control and Do Not Track. Deploy only where the operator has an appropriate basis for aggregate measurement and has provided the relevant notice. No replay, screenshots, form values, search terms, viewer IDs, raw exceptions, titles, IP addresses or stream addresses belong in the metrics. Web servers still handle normal request metadata. The LAN rate limiter uses remote addresses in memory only. Use one non-personal alias per installation and unique credentials per deployment. Never commit or package tokens.
+Windows packages enable local and host diagnostics on startup. Operators can disable these using WIVA_INSIGHTS_ENABLED=0 or WIVA_INSIGHTS_HOST=0. Development and Next servers default to off. The browser runtime renders no controls or prompts. It respects a prior refusal, Global Privacy Control and Do Not Track. Deploy only where the operator has an appropriate basis for aggregate measurement and has provided the relevant notice. No replay, screenshots, form values, search terms, viewer IDs, raw exceptions, titles, IP addresses or stream addresses belong in the metrics. Web servers still handle normal request metadata. The LAN rate limiter uses remote addresses in memory only. Use one non-personal alias per installation and unique credentials per deployment. Never commit or package tokens.
 
 ## Enable on a test network
 
@@ -24,3 +24,9 @@ Both servers default to off. The operator enables automatic aggregate diagnostic
 - Host counters come from the Agent and are rejected from viewer payloads. CPU, RAM, disk pressure and active streams are samples. Provider metrics are interval differences, so the first sample establishes a baseline. The measurements are approximate after counter resets or channel removal.
 - Dashboard alerts refresh every minute and are grouped by hour. Delay can include a five-minute upload interval. A rolling median and median absolute deviation flag unusual buffering after 12 qualified historical hours within the last 168 hours. This is statistical triage. Correlation cannot establish a cause. No external AI, messaging or replay service receives data.
 - Cloud history is grouped by tenant, network and app version. Local history covers one installation including upgrades. Browser-only sessions may not be observed on unsupported or disconnected devices. Metrics are not suitable for billing.
+
+## 2.6.72 Windows rollout
+
+Production Windows packages contact the wivaagent Neon function over HTTPS. It uses the branch-injected database connection. Active installations renew a short-lived reporting token at refresh. It stays in memory. The Agent queues accepted aggregates offline. The legacy build configuration is reduced to public fields before packaging. Operator-provided database connections and upload endpoints are still honored. TMDB credentials, if needed, must be supplied by the operator.
+
+For a function rebuild, bundle functions/agent.mjs as documented in its header from wiva-cloud. Set WIVA_INSIGHTS_ENABLED=1 and provide a dedicated WIVA_SESSION_SECRET as a write-only function secret. The production function accepts Agent requests only. Browser reports are accepted locally, or by the Next application when separately deployed. Check GET /api/agent for readiness. The independent Vercel project requires its own deployment to expose /admin/insights.

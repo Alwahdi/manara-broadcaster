@@ -173,7 +173,10 @@ function normalizeRows(rows) {
 }
 
 async function fetchFromNeon() {
-  if (!neonDatabaseUrl) return null;
+  if (!neonDatabaseUrl) {
+    if (!process.versions.electron || process.defaultApp) return null;
+    return normalizeRows(await require('./platform.cjs').remoteChannels());
+  }
   const { neon } = await import('@neondatabase/serverless');
   const sql = neon(neonDatabaseUrl, { fetchOptions: { signal: AbortSignal.timeout(12000) } });
   const rows = await sql`
