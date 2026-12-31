@@ -1,3 +1,4 @@
+import { agentQueries } from "@/lib/agent-queries";
 import { neon } from "@neondatabase/serverless";
 import { unstable_cache } from "next/cache";
 import postgres from "postgres";
@@ -977,19 +978,6 @@ export async function auditEvent(actorType: string, actorId: string, action: str
   `;
 }
 
-export async function consumeRateLimit(scope: string, keyHash: string, windowMs: number) {
-  const query = sql();
-  const expiresAt = new Date(Date.now() + windowMs).toISOString();
-  const rows = await query`
-    insert into wiva_cloud_rate_limits (tenant_id, scope, key_hash, count, expires_at)
-    values (${tenantId()}, ${scope}, ${keyHash}, 1, ${expiresAt})
-    on conflict (tenant_id, scope, key_hash) do update set
-      count=case when wiva_cloud_rate_limits.expires_at <= now() then 1 else wiva_cloud_rate_limits.count + 1 end,
-      expires_at=case when wiva_cloud_rate_limits.expires_at <= now() then excluded.expires_at else wiva_cloud_rate_limits.expires_at end
-    returning count
-  `;
-  return Number(rows[0]?.count || 1);
-}
 
 function paymentFromRow(row: Record<string, unknown>): PaymentRequestSummary {
   return {
@@ -1094,3 +1082,28 @@ export async function databaseReady() {
     return Boolean(rows[0]?.ready);
   } catch { return false; }
 }
+
+
+export async function insightSummary() {
+  const query = sql();
+  return query`
+    with hourly as (
+      select network, version, bucket, m.key as metric, sum(m.value::bigint) as total
+      from wiva_insight_batches b cross join lateral jsonb_each_text(b.counts) m
+      where tenant_id=${tenantId()} and bucket between floor(extract(epoch from now())/3600)-167 and floor(extract(epoch from now())/3600)
+      group by network,version,bucket,m.key
+    ), totals as (
+      select network,version,metric,sum(total) as total from hourly
+      where bucket >= floor(extract(epoch from now())/3600)-23 group by network,version,metric
+    ), series as (
+      select network,version,bucket,jsonb_object_agg(metric,total) as counts
+      from hourly where metric not like 'grid%' group by network,version,bucket
+    )
+    select network,version,jsonb_object_agg(metric,total) as counts,
+      (select jsonb_agg(jsonb_build_object('hour',s.bucket,'counts',s.counts) order by s.bucket)
+       from series s where s.network=t.network and s.version=t.version) as history
+    from totals t group by network,version order by network,version
+  `;
+}
+
+export const {consumeRateLimit,saveInsight,agentExchange,insightsReady} = agentQueries(sql);

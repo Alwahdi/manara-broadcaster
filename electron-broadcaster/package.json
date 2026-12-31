@@ -1,7 +1,7 @@
 {
   "name": "wiva-agent",
   "productName": "WIVA",
-  "version": "2.6.71",
+  "version": "2.6.72",
   "description": "WIVA — Local network live TV, IPTV, and media library agent for hotels, hospitals, cafes, and private networks.",
   "main": "main.cjs",
   "author": {
@@ -16,8 +16,8 @@
     "build:webui": "cd webui && npm ci --ignore-scripts --no-audit --no-fund && npm run build",
     "typecheck:webui": "cd webui && npm ci --ignore-scripts --no-audit --no-fund && npm run typecheck",
     "dist": "npm run build:webui && electron-builder --win --x64 --publish never",
-    "release": "npm run build:webui && electron-builder --win --x64 --publish always",
-    "release:beta": "npm run build:webui && electron-builder --win --x64 --publish always --config.publish.releaseType=prerelease",
+    "release": "node scripts/public-runtime.cjs && npm run build:webui && electron-builder --win --x64 --publish always",
+    "release:beta": "node scripts/public-runtime.cjs && npm run build:webui && electron-builder --win --x64 --publish always --config.publish.releaseType=prerelease",
     "platform": "node scripts/platform-admin.cjs",
     "platform:apply-schema": "node scripts/platform-admin.cjs apply-schema",
     "platform:list": "node scripts/platform-admin.cjs list all",
@@ -41,7 +41,8 @@
   },
   "overrides": {
     "fast-uri": "^3.1.9",
-    "js-yaml": "^4.3.2"
+    "js-yaml": "^4.3.2",
+    "semver@7": "7.8.6"
   },
   "devDependencies": {
     "electron": "39.8.5",

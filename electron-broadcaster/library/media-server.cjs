@@ -1555,6 +1555,26 @@ function createHandler(options = {}) {
     const isAdminLogout = u.pathname === '/admin/logout' || u.pathname === `${adminBase}/logout`;
     const isAdminRecovery = u.pathname === '/admin/recovery' || u.pathname === `${adminBase}/recovery`;
     setSecurityHeaders(res);
+    if (u.pathname === '/api/insights') {
+      if (process.env.WIVA_INSIGHTS_ENABLED !== '1') return sendJson(res, 404, {});
+      if (req.method === 'GET') return sendJson(res, 200, { enabled: true });
+      if (req.method !== 'POST' || !req.headers.origin || !sameOriginMutation(req) ||
+          req.headers['content-type'] !== 'application/json') return sendJson(res, 403, {});
+      try {
+        const code = await require('./insights.cjs').ingest(req, db.diagnostics());
+        return sendJson(res, code, { ok: code === 202 });
+      } catch { return sendJson(res, 503, {}); }
+    }
+    if (u.pathname === '/api/admin/insights' && req.method === 'GET') {
+      if (!requireAdmin(req, res, options, adminBase)) return;
+      res.setHeader('Cache-Control', 'no-store');
+      if (process.env.WIVA_INSIGHTS_ENABLED !== '1') return sendJson(res, 200, { enabled: false });
+      try {
+        const store = require('./insights.cjs').get(db.diagnostics());
+        return sendJson(res, 200, { enabled: true, counts: store.summary(), history: store.history() });
+      }
+      catch { return sendJson(res, 503, {}); }
+    }
     if (!isAdminBase && !isAdminApi) res.setHeader('Access-Control-Allow-Origin', '*');
     if (isAdminApi && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(req.method || '').toUpperCase()) && !sameOriginMutation(req)) {
       return sendJson(res, 403, { ok: false, error: 'invalid_origin', message: 'تعذر التحقق من مصدر الطلب.' });
@@ -2837,6 +2857,10 @@ function createHandler(options = {}) {
 function start(port = 8788, options = {}) {
   const server = http.createServer(createHandler(options));
   server.on('error', (e) => console.error('[media-server]', e.message));
+  if (process.env.WIVA_INSIGHTS_ENABLED === '1') server.once('listening', () => {
+    try { require('./insights.cjs').monitor(db.diagnostics(), () => iptv.status(), server); }
+    catch { console.warn('[insights] Local metrics unavailable'); }
+  });
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
   server.requestTimeout = 0;
@@ -2846,3 +2870,4 @@ function start(port = 8788, options = {}) {
 }
 
 module.exports = { start, createHandler, notifyLibraryChanged };
+

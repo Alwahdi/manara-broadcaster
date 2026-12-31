@@ -1,5 +1,5 @@
 // WIVA platform subscription/activation client.
-// Talks only to the owner-controlled Neon database and stores a small local cache.
+// Packaged clients use the WIVA service. SQL is reserved for owner-configured environments.
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -129,8 +129,22 @@ function cachedStatus(fallbackState = 'offline') {
   };
 }
 
+async function remote(mode, info={}, extra={}) {
+  const fingerprint=machineFingerprint();
+  const result=await require('./agent-api.cjs').request({
+    mode, fingerprint, hardware:getHardwareId(), hostname:os.hostname(),
+    version:info.appVersion || require('../package.json').version, channel:info.channel || 'stable', ...extra
+  });
+  if (mode==='channels') return result.channels;
+  const instance=normalizeInstance(result.instance);
+  if(mode==='activate' && !instance) throw Error('تعذر تسجيل الجهاز');
+  cache = {instance:result.instance,activationId:instance?.id || '',updatePolicy:result.policy || null,checkedAt:nowIso(),error:''};
+  writeJson(cachePath,cache);
+  lastStatus={...cachedStatus('unregistered'),online:true};
+  return lastStatus;
+}
+
 async function requestActivation(input = {}, appInfo = {}) {
-  const sql = await sqlClient();
   const fingerprint = machineFingerprint();
   const tenantName = String(input.tenantName || input.organizationName || '').trim();
   const contactEmail = String(input.contactEmail || input.email || '').trim().toLowerCase();
@@ -139,6 +153,8 @@ async function requestActivation(input = {}, appInfo = {}) {
   if (!contactEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(contactEmail)) {
     throw new Error('A valid email is required');
   }
+  if (!neonDatabaseUrl) return remote('activate',appInfo,{name:tenantName,email:contactEmail,phone:contactPhone});
+  const sql = await sqlClient();
   const rows = await sql`
     insert into platform_app_instances (
       machine_fingerprint, hardware_id, tenant_name, contact_email, contact_phone,
@@ -168,6 +184,7 @@ async function requestActivation(input = {}, appInfo = {}) {
 async function refresh(appInfo = {}) {
   const fingerprint = machineFingerprint();
   try {
+    if (!neonDatabaseUrl) return await remote('refresh',appInfo);
     const sql = await sqlClient();
     const rows = await sql`
       update platform_app_instances
@@ -226,6 +243,7 @@ function hasFeature(name) {
 
 module.exports = {
   DEFAULT_FEATURES,
+  remoteChannels: () => remote('channels'),
   setCachePath,
   setNeonDatabaseUrl,
   requestActivation,
