@@ -1556,6 +1556,7 @@ function createHandler(options = {}) {
     const isAdminRecovery = u.pathname === '/admin/recovery' || u.pathname === `${adminBase}/recovery`;
     setSecurityHeaders(res);
     if (u.pathname === '/api/insights') {
+      res.setHeader('Cache-Control', 'no-store');
       if (process.env.WIVA_INSIGHTS_ENABLED !== '1') return sendJson(res, 404, {});
       if (req.method === 'GET') return sendJson(res, 200, { enabled: true });
       if (req.method !== 'POST' || !req.headers.origin || !sameOriginMutation(req) ||
@@ -1571,7 +1572,7 @@ function createHandler(options = {}) {
       if (process.env.WIVA_INSIGHTS_ENABLED !== '1') return sendJson(res, 200, { enabled: false });
       try {
         const store = require('./insights.cjs').get(db.diagnostics());
-        return sendJson(res, 200, { enabled: true, counts: store.summary(), history: store.history() });
+        return sendJson(res, 200, { enabled: true, counts: store.summary(), history: store.history(), delivery: store.delivery() });
       }
       catch { return sendJson(res, 503, {}); }
     }
@@ -2857,10 +2858,6 @@ function createHandler(options = {}) {
 function start(port = 8788, options = {}) {
   const server = http.createServer(createHandler(options));
   server.on('error', (e) => console.error('[media-server]', e.message));
-  if (process.env.WIVA_INSIGHTS_ENABLED === '1') server.once('listening', () => {
-    try { require('./insights.cjs').monitor(db.diagnostics(), () => iptv.status(), server); }
-    catch { console.warn('[insights] Local metrics unavailable'); }
-  });
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
   server.requestTimeout = 0;

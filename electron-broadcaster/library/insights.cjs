@@ -18,6 +18,11 @@ function create(db, version, env = process.env, post = fetch) {
   const prune = () => expired.run(hour()-167);
   const limits = new Map();
   let sending = false;
+  let state = 'waiting';
+  const lastSent = db.prepare('SELECT count(*) n FROM insight WHERE state<>2');
+  function delivery() {
+    return {state, pending:Number(lastSent.get().n)};
+  }
   function accept(ip) {
     const minute = Math.floor(Date.now()/60000);
     const entry = limits.get(ip);
@@ -64,22 +69,29 @@ function create(db, version, env = process.env, post = fetch) {
         ? { url:env.WIVA_INSIGHTS_URL, token:env.WIVA_INSIGHTS_TOKEN }
         : require('./agent-api.cjs').target();
       const token = destination.token;
-      if (!destination.url || !token || token.length < 32) return;
+      if (!destination.url || !token || token.length < 32) { state='authorization'; return; }
       const url = new URL(destination.url);
-      if (url.protocol !== 'https:' || url.pathname !== '/api/insights' || url.username || url.password || url.search || url.hash) return;
-      for (const row of db.prepare('SELECT * FROM insight WHERE state<>2 ORDER BY hour, rowid LIMIT 24').all()) {
+      if (url.protocol !== 'https:' || url.pathname !== '/api/insights' || url.username || url.password || url.search || url.hash) { state='configuration'; return; }
+      state='ready';
+      for (const row of db.prepare('SELECT * FROM insight WHERE state<>2 AND hour<=? ORDER BY hour,rowid LIMIT 24').all(hour())) {
         // Freeze before I/O. A concurrent sample gets its own immutable batch.
         db.prepare('UPDATE insight SET state=1 WHERE id=?').run(row.id);
         const body = {id:row.id,hour:row.hour,version:row.version,counts:JSON.parse(row.payload)};
-        const response = await post(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
+        const response = await post(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(25000),
           headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)});
-        if (!response.ok || (await response.json()).id !== row.id) break;
+        if (!response.ok) {
+          state = response.status===401 ? 'authorization' : 'rejected';
+          if (response.status===400 || response.status===413) continue;
+          break;
+        }
+        if ((await response.json()).id !== row.id) { state='rejected'; break; }
         db.prepare('UPDATE insight SET state=2 WHERE id=?').run(row.id);
       }
-    } finally { sending = false; }
+    } catch (err) { state='offline'; throw err; }
+    finally { sending = false; }
   }
   prune();
-  return {record,summary,sync,accept,history};
+  return {record,summary,sync,accept,history,delivery};
 }
 
 let instance;
@@ -87,10 +99,14 @@ function get(diag) {
   if (instance) return instance;
   const file = diag.adminStatePath || diag.databasePath || diag.channelsPath;
   if (!file || !path.isAbsolute(file)) throw Error('storage unavailable');
-  const SQLite = require('better-sqlite3');
-  instance = create(new SQLite(path.join(path.dirname(file),'insights.sqlite')),require('../package.json').version);
+  const location = path.join(path.dirname(file),'insights.sqlite');
+  let db;
+  try { db = new (require('better-sqlite3'))(location); }
+  catch { db = new (require('node:sqlite').DatabaseSync)(location); }
+  instance = create(db,require('../package.json').version);
   const tick = () => instance.sync().catch(() => {});
-  setInterval(tick,300000).unref();
+  require('./agent-api.cjs').onAuthorized(tick);
+  if (process.env.WIVA_INSIGHTS_HOST !== '1') setInterval(tick,60000).unref();
   setImmediate(tick);
   return instance;
 }
@@ -107,7 +123,7 @@ async function ingest(req,diag) {
 }
 // Only the Agent can produce host counters. Never serialize channel names,
 // addresses, raw exceptions, file paths or per-client data.
-function monitor(diag, status, server) {
+function monitor(diag, status, lifecycle) {
   const os = require('node:os');
   const fs = require('node:fs');
   const store = get(diag);
@@ -119,7 +135,8 @@ function monitor(diag, status, server) {
     ],[0,0]);
   }
   let [idle,total] = times();
-  const timer = setInterval(() => {
+  let baseline = true;
+  function sample() {
     try {
       const [i,t] = times();
       const cpu = Math.min(100,Math.max(0,Math.round(100*(1-(i-idle)/Math.max(1,t-total)))));
@@ -158,10 +175,17 @@ function monitor(diag, status, server) {
         const disk=fs.statfsSync(path.dirname(diag.adminStatePath || diag.databasePath));
         counters.diskLow=Number(disk.blocks>0 && disk.bavail/disk.blocks < 0.05);
       } catch { /* optional filesystem metric */ }
+      if (baseline) { baseline=false; return; }
       store.record(counters,true);
     } catch { /* diagnostics must not interrupt playback */ }
+  }
+  // Establish the baseline immediately. A later sample measures the delta.
+  sample();
+  const timer = setInterval(() => {
+    sample();
+    store.sync().catch(()=>{});
   },60000);
   timer.unref();
-  server.once('close',()=>clearInterval(timer));
+  lifecycle.once('before-quit',()=>clearInterval(timer));
 }
 module.exports = {create,valid,get,ingest,monitor};

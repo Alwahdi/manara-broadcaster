@@ -42,10 +42,16 @@ function formatSystemValue(key: string, value: unknown): string {
   }
 }
 
+const deliveryLabels: Record<string,string> = {
+  waiting: "بانتظار المزامنة", authorization: "بانتظار تفعيل الجهاز أو تجديد صلاحية الإرسال",
+  ready: "جاهز للإرسال", rejected: "تعذّر قبول دفعة", configuration: "راجع إعدادات الوجهة",
+  offline: "تعذّر الاتصال، ستتم إعادة المحاولة تلقائيًا"
+};
+
 export function AdminDiagnostics() {
   const insights = useQuery({
     queryKey: ["admin-insights"], refetchInterval: 60000, retry: false,
-    queryFn: async (): Promise<{enabled:boolean;counts?:Record<string,number>;history?:Array<{hour:number;counts:Record<string,number>}>}> => {
+    queryFn: async (): Promise<{enabled:boolean;delivery?:{state:string;pending:number};counts?:Record<string,number>;history?:Array<{hour:number;counts:Record<string,number>}>}> => {
       const response = await fetch("/api/admin/insights",{cache:"no-store"});
       if (!response.ok) throw Error("insights");
       return response.json();
@@ -63,6 +69,7 @@ export function AdminDiagnostics() {
       />
       {insights.isError && <p>تعذر قراءة إحصاءات المشاهدة.</p>}
       {insights.data?.enabled && <details><summary style={{cursor:"pointer",padding:14}}>جودة المشاهدة · الساعة الحالية والساعات الـ٢٣ السابقة</summary>
+        {insights.data.delivery && <p>مزامنة التقارير · {deliveryLabels[insights.data.delivery.state]} · الدفعات المتبقية {insights.data.delivery.pending}</p>}
         <Summary history={insights.data.history} counts={insights.data.counts || {}}/></details>}
       <QueryBoundary query={diag}>
         {(d) => {

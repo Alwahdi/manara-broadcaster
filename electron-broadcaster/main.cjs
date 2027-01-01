@@ -2089,6 +2089,11 @@ app.whenReady().then(async () => {
     libraryDbPath = path.join(app.getPath('userData'), 'manara-library.db');
     libraryDb.init(libraryDbPath, { broadcast: settings.channels, iptv: settings.localIptvChannels });
     libraryReady = true;
+    // Host sampling belongs to the Agent, not to the optional second port.
+    if (process.env.WIVA_INSIGHTS_ENABLED === '1') {
+      try { require('./library/insights.cjs').monitor(libraryDb.diagnostics(), () => iptv.status(), app); }
+      catch { console.warn('[insights] Local metrics unavailable'); }
+    }
     libraryScanManager = new LibraryScanManager({
       dbPath: libraryDbPath,
       getScanOptions: () => libraryScanConfig(),
@@ -2167,6 +2172,12 @@ app.whenReady().then(async () => {
     platform.setNeonDatabaseUrl(settings.neonDatabaseUrl || '');
     refreshPlatformStatus().catch((e) => console.warn('[WIVA] platform refresh skipped:', e.message));
     setInterval(() => { refreshPlatformStatus().catch(() => {}); }, 60 * 60 * 1000);
+    // An initial connection failure must not postpone reporting for a full hour.
+    setInterval(() => {
+      if (process.env.WIVA_INSIGHTS_ENABLED === '1' && !platform.status().online) {
+        refreshPlatformStatus().catch(() => {});
+      }
+    }, 5 * 60 * 1000).unref();
   } catch (e) { console.error('[WIVA] platform init failed:', e.message); }
 
   // Check for updates on launch + every 6h (only when packaged)
